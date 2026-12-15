@@ -157,4 +157,116 @@ final class P2fluxBridge
         return is_string($address) && preg_match('/^0x[0-9a-fA-F]{40}$/', $address) === 1
             && strtolower($address) !== '0x' . str_repeat('0', 40);
     }
+
+    // --- USDT on Tron -----------------------------------------------------------------------------
+    //
+    // A Tron address is base58 and case-sensitive: it is never lowercased. Everything from before 1.2.0 is
+    // Base, and nothing written then says so: settings without `networks` are Base only, a record whose
+    // tokens are not Tron's is a Base record. That is the whole upgrade path - no migration.
+
+    /** The settings choice: which networks the gateway takes. Absent (every install before 1.2.0) = base. */
+    public const NETWORK_CHOICES = ['base', 'tron', 'both'];
+
+    /** The Tron API takes payments and subscription links from 1 USDT. */
+    public const TRON_MIN_UNITS = 1000000;
+
+    /** Chain ids inside P2Flux link tokens that belong to the Tron API (mainnet, Nile). */
+    private const TRON_CHAINS = [728126428, 3448148188];
+
+    private const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+    /**
+     * A Tron address: base58check, 25 bytes, version 0x41, checksum = the first four bytes of a double SHA-256,
+     * not the zero address. A typo almost always fails the checksum - USDT sent to a mistyped address is gone.
+     */
+    public static function validTronWallet($address): bool
+    {
+        if (!is_string($address) || preg_match('/^T[1-9A-HJ-NP-Za-km-z]{33}$/D', $address) !== 1) {
+            return false;
+        }
+        $bytes = self::base58Decode($address);
+        if ($bytes === null || strlen($bytes) !== 25 || $bytes[0] !== "\x41") {
+            return false;
+        }
+        $check = substr(hash('sha256', hash('sha256', substr($bytes, 0, 21), true), true), 0, 4);
+
+        return hash_equals($check, substr($bytes, 21, 4)) && substr($bytes, 1, 20) !== str_repeat("\0", 20);
+    }
+
+    /**
+     * The networks the gateway takes right now: chosen in the settings AND with a valid wallet for it, Base
+     * first. A network without a wallet is never offered.
+     *
+     * @return list<string>
+     */
+    public static function networks(array $meta): array
+    {
+        $choice = (string) ($meta['networks'] ?? 'base');
+        $out = [];
+        if ($choice !== 'tron' && self::validWallet($meta['recipient'] ?? null)) {
+            $out[] = 'base';
+        }
+        if (($choice === 'tron' || $choice === 'both') && self::validTronWallet($meta['tron_recipient'] ?? null)) {
+            $out[] = 'tron';
+        }
+
+        return $out;
+    }
+
+    /** Is this P2Flux token the Tron API's: its own (`p2t...`), or a payment link carrying a Tron chain id? */
+    public static function tronToken($token): bool
+    {
+        if (!is_string($token)) {
+            return false;
+        }
+        if (str_starts_with($token, 'p2t')) {
+            return true;
+        }
+        if (!str_starts_with($token, 'p2l1.') && !str_starts_with($token, 'p2lm1.')) {
+            return false;
+        }
+        // <prefix>.<kid>.<payload>.<mac>: read without checking the MAC (the API checks it); only to pick the API.
+        $json = base64_decode(strtr(explode('.', $token)[2] ?? '', '-_', '+/'), true);
+        $payload = is_string($json) ? json_decode($json, true) : null;
+
+        return is_array($payload) && in_array($payload['c'] ?? null, self::TRON_CHAINS, true);
+    }
+
+    /**
+     * A Tron transaction id as Blesta keeps it: 64 hex without 0x, as Tronscan shows it - so it can never be taken
+     * for a Base hash (always 0x). Null when $id is not one.
+     */
+    public static function tronTx($id): ?string
+    {
+        $bare = strtolower((string) preg_replace('/^0x/i', '', (string) $id));
+
+        return preg_match('/^[0-9a-f]{64}$/D', $bare) === 1 ? $bare : null;
+    }
+
+    /** Base58 to bytes, or null. Pure PHP: no bcmath or gmp needed. */
+    private static function base58Decode(string $text): ?string
+    {
+        $bytes = [];
+        $len = strlen($text);
+        for ($i = 0; $i < $len; $i++) {
+            $carry = strpos(self::BASE58, $text[$i]);
+            if ($carry === false) {
+                return null;
+            }
+            foreach ($bytes as $j => $byte) {
+                $carry += $byte * 58;
+                $bytes[$j] = $carry & 0xff;
+                $carry >>= 8;
+            }
+            while ($carry > 0) {
+                $bytes[] = $carry & 0xff;
+                $carry >>= 8;
+            }
+        }
+        for ($i = 0; $i < $len && $text[$i] === '1'; $i++) {
+            $bytes[] = 0;
+        }
+
+        return implode('', array_map('chr', array_reverse($bytes)));
+    }
 }

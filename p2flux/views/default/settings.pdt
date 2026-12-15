@@ -1,9 +1,22 @@
 <div class="mb-3">
+    <?php
+    $this->Form->label($this->_('P2flux.networks', true), 'p2flux_networks', ['class' => 'form-label']);
+    $this->Form->fieldSelect('networks', $networks, ($meta['networks'] ?? 'base'), ['id' => 'p2flux_networks', 'class' => 'form-select']);
+    ?>
+</div>
+<div class="mb-3">
     <label for="p2flux_recipient" class="form-label">
         <?php $this->_('P2flux.recipient'); ?>
         <i class="bi bi-info-circle ms-1" data-bs-toggle="tooltip" title="<?php echo $this->Html->safe($this->_('P2flux.recipient_note', true)); ?>"></i>
     </label>
     <?php $this->Form->fieldText('recipient', ($meta['recipient'] ?? null), ['id' => 'p2flux_recipient', 'class' => 'form-control', 'placeholder' => '0x…', 'autocomplete' => 'off', 'spellcheck' => 'false']); ?>
+</div>
+<div class="mb-3">
+    <label for="p2flux_tron_recipient" class="form-label">
+        <?php $this->_('P2flux.tron_recipient'); ?>
+        <i class="bi bi-info-circle ms-1" data-bs-toggle="tooltip" title="<?php echo $this->Html->safe($this->_('P2flux.tron_recipient_note', true)); ?>"></i>
+    </label>
+    <?php $this->Form->fieldText('tron_recipient', ($meta['tron_recipient'] ?? null), ['id' => 'p2flux_tron_recipient', 'class' => 'form-control', 'placeholder' => 'T…', 'autocomplete' => 'off', 'spellcheck' => 'false']); ?>
 </div>
 <div class="mb-3">
     <?php

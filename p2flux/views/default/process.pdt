@@ -2,23 +2,30 @@
 // Client pay page (Bootstrap 4 client portal). The buttons open P2Flux's checkout in a popup; when the
 // payment is sent, the checkout tells this page the transaction and this page hands it to the gateway
 // callback, which asks the P2Flux API before anything is recorded. Without JavaScript the buttons are
-// plain links and the P2Flux webhook records the payment.
+// plain links and the P2Flux webhook records the payment. A Tron checkout tells this page nothing: for a
+// button with data-state the page asks the gateway every few seconds whether the webhook recorded it.
 $p2flux_id = 'p2flux-' . bin2hex(random_bytes(4));
 if (!empty($unavailable)) {
-    echo '<div class="small text-muted">' . $this->Html->safe($this->_('P2flux.unavailable', true)) . '</div>';
+    echo '<div class="small text-muted">' . $this->Html->safe($this->_(is_string($unavailable) ? $unavailable : 'P2flux.unavailable', true)) . '</div>';
     return;
 }
 $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
 ?>
 <div id="<?php echo $p2flux_id; ?>" class="p2flux-pay">
-    <a href="<?php echo $this->Html->safe($pay_url); ?>" class="btn btn-success p2flux-open" target="_blank" rel="opener">
-        <?php $this->_('P2flux.pay'); ?>
+    <?php
+    $p2flux_subscribe = false;
+    foreach ($buttons as $p2flux_button) {
+        $p2flux_subscribe = $p2flux_subscribe || $p2flux_button['subscribe'];
+    ?>
+    <a href="<?php echo $this->Html->safe($p2flux_button['url']); ?>" class="btn <?php echo $p2flux_button['subscribe'] ? 'btn-outline-success p2flux-subscribe' : 'btn-success'; ?> p2flux-open" target="_blank" rel="opener"<?php if ($p2flux_button['state'] !== '') { ?> data-state="<?php echo $this->Html->safe($p2flux_button['state']); ?>"<?php } ?>>
+        <?php echo $this->Html->safe($p2flux_button['label']); ?>
     </a>
-    <?php if (!empty($subscribe_url)) { ?>
-    <a href="<?php echo $this->Html->safe($subscribe_url); ?>" class="btn btn-outline-success p2flux-open p2flux-subscribe" target="_blank" rel="opener">
-        <?php echo $this->Html->safe($this->_('P2flux.subscribe', true, $every)); ?>
-    </a>
+    <?php } ?>
+    <?php if ($p2flux_subscribe) { ?>
     <div class="small text-muted mt-1"><?php $this->_('P2flux.subscribe_note'); ?></div>
+    <?php } ?>
+    <?php if (!empty($tron)) { ?>
+    <div class="small text-muted mt-1"><?php $this->_('P2flux.tron_note'); ?></div>
     <?php } ?>
     <?php if (!empty($test_mode)) { ?>
     <div class="small text-warning mt-1"><?php $this->_('P2flux.test_notice'); ?></div>
@@ -34,11 +41,31 @@ $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
     var text = {
         waiting: <?php echo json_encode($this->_('P2flux.waiting', true), $js); ?>,
         confirming: <?php echo json_encode($this->_('P2flux.confirming', true), $js); ?>,
-        blocked: <?php echo json_encode($this->_('P2flux.popup_blocked', true), $js); ?>
+        blocked: <?php echo json_encode($this->_('P2flux.popup_blocked', true), $js); ?>,
+        closed: <?php echo json_encode($this->_('P2flux.tron_closed', true), $js); ?>
     };
     var status = root.querySelector('.p2flux-status');
     var popup = null;
     var done = false;
+    var asking = null;
+
+    // Recorded by the webhook (a Tron checkout posts no message): go on as the Base message would.
+    function ask(url) {
+        clearInterval(asking);
+        var left = 180; // 10 s each: half an hour
+        asking = setInterval(function () {
+            if (done || left-- <= 0) { clearInterval(asking); return; }
+            if (popup && popup.closed && status.textContent === text.waiting) status.textContent = text.closed;
+            fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (answer) {
+                if (done || !answer || answer.done !== true) return;
+                done = true;
+                clearInterval(asking);
+                status.textContent = text.confirming;
+                root.querySelectorAll('.p2flux-open').forEach(function (b) { b.classList.add('disabled'); b.setAttribute('aria-disabled', 'true'); });
+                if (received) window.location.href = received; else window.location.reload();
+            }).catch(function () {});
+        }, 10000);
+    }
 
     root.querySelectorAll('.p2flux-open').forEach(function (button) {
         button.addEventListener('click', function (e) {
@@ -46,6 +73,7 @@ $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
             if (popup && !popup.closed) { popup.focus(); return; }
             popup = window.open(button.href, 'p2flux-' + Math.random().toString(36).slice(2), 'popup,width=480,height=760');
             status.textContent = popup ? text.waiting : text.blocked;
+            if (popup && button.dataset.state) ask(button.dataset.state);
         });
     });
 

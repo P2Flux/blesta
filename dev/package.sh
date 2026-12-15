@@ -10,6 +10,8 @@ git diff --quiet HEAD -- p2flux || { echo "uncommitted changes in p2flux/" >&2; 
 php tests/bridge.php >/dev/null
 php tests/gateway.php >/dev/null
 php tests/flows.php >/dev/null
+php tests/tron.php >/dev/null
+php tests/upgrade.php >/dev/null
 for f in $(git ls-files 'p2flux/*.php' 'p2flux/**/*.php' 'p2flux/**/*.pdt'); do php -l "$f" >/dev/null; done
 git archive --format=zip --output="p2flux-blesta-$version.zip" HEAD p2flux
 sha256sum "p2flux-blesta-$version.zip"

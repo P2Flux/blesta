@@ -1,10 +1,12 @@
 <?php
 /** Loads the gateway on the stand-in Blesta, with redirects turned into exceptions the test can read. */
 require __DIR__ . '/blesta.php';
-require __DIR__ . '/../../p2flux/p2flux.php';
+// HARNESS_GATEWAY_DIR: another copy of the gateway (tests/upgrade.php runs the released 1.1.0 with it).
+require (getenv('HARNESS_GATEWAY_DIR') ?: __DIR__ . '/../../p2flux') . '/p2flux.php';
 
 final class HarnessRedirect extends Exception {}
 final class HarnessPage extends Exception {}
+final class HarnessJson extends Exception {}
 
 final class HarnessGateway extends P2flux
 {
@@ -16,6 +18,11 @@ final class HarnessGateway extends P2flux
     protected function page(string $key)
     {
         throw new HarnessPage($key);
+    }
+
+    protected function json(array $answer): void
+    {
+        throw new HarnessJson(json_encode($answer));
     }
 
     /** With $GLOBALS['harness_api'] set (a callable path, payload -> [status, body]), a scripted P2Flux API. */

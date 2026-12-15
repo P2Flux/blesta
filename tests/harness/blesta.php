@@ -62,7 +62,8 @@ final class HarnessInput
                 $value = $v[$field] ?? null;
                 $rule = $c['rule'];
                 $ok = is_array($rule) && ($rule[0] ?? null) === 'in_array' ? in_array($value, $rule[1], true)
-                    : (bool) call_user_func($rule[0], $value);
+                    // As Blesta's Input: the value first, then the rule's own extra parameters.
+                    : (bool) call_user_func($rule[0], $value, ...array_slice($rule, 1));
                 if (!$ok) {
                     $this->errors[$field][$name] = $c['message'];
                 }

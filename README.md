@@ -1,7 +1,7 @@
 # P2Flux for Blesta
 
-Accept USDC on Base in [Blesta](https://www.blesta.com): one-time invoice payments and automatic
-payments for recurring services. Non-custodial: every payment goes straight from the client's wallet
+Accept USDC on Base and USDT on Tron in [Blesta](https://www.blesta.com): one-time invoice payments and
+automatic payments for recurring services. Non-custodial: every payment goes straight from the client's wallet
 to yours, inside the payment transaction. P2Flux never holds the money, and there is no account or
 API key to set up.
 
@@ -9,20 +9,32 @@ API key to set up.
 
 1. Download `p2flux-blesta-<version>.zip` from the [Blesta Marketplace](https://marketplace.blesta.com/extension/392) or the [releases](https://github.com/P2Flux/blesta/releases)
    and unpack it into `components/gateways/nonmerchant/` (you get `components/gateways/nonmerchant/p2flux/`).
-2. In Blesta: **Settings > Company > Payment Gateways > Available**, install **P2Flux (USDC)**.
-3. Enter your Base wallet address, choose the network, save.
+2. In Blesta: **Settings > Company > Payment Gateways > Available**, install **P2Flux (USDC, USDT)**.
+3. Choose what you accept (USDC on Base, USDT on Tron, or both), enter the wallet for each, choose
+   Mainnet or the test networks, save.
 
-Requirements: Blesta 6 (PHP 8.1+ with curl), invoices in **USD** (USDC is a US-dollar stablecoin),
-and a Blesta address that P2Flux can reach over **https** for confirmations.
+Requirements: Blesta 6 (PHP 8.1+ with curl), invoices in **USD** (USDC and USDT are US-dollar
+stablecoins), and a Blesta address that P2Flux can reach over **https** for confirmations (USDT on Tron
+is recorded only through them).
+
+## Upgrade
+
+Unpack the new zip over `components/gateways/nonmerchant/p2flux/` and confirm the upgrade Blesta offers
+under **Settings > Company > Payment Gateways**. Nothing else changes: there is no database change, saved
+settings without a network choice are **USDC on Base** exactly as before, and payments, subscriptions
+and records started before the upgrade finish as they would have (`tests/upgrade.php` runs the 1.1.0
+release next to this one to check it). To add Tron, open the gateway settings after the upgrade.
 
 ## Settings
 
 | Setting | What it does |
 |---|---|
-| Your wallet address | The Base wallet that receives every payment. |
-| Network | Base Mainnet (real USDC) or Base Sepolia (test, no real money). Each payment keeps the network it was started on. |
-| Buyers can pay without ETH | Clients pay the network cost in USDC; a fixed 0.10 USDC per payment comes out of your amount. |
-| Offer automatic payment for recurring services | Shows "Pay automatically every …" on invoices of recurring services. |
+| Accept | USDC on Base (the default, and every install before 1.2.0), USDT on Tron, or both (the client chooses). |
+| Your wallet address | The Base wallet that receives every USDC payment. Not needed for USDT on Tron only. |
+| Your Tron wallet address | The Tron wallet (`T…`) that receives every USDT payment. Checked against the Tron checksum, so a typo is refused. Not needed for USDC on Base only. |
+| Network | Mainnet (real money) or the test networks (Base Sepolia, Tron Nile; no real money). Each payment keeps the network it was started on. |
+| Buyers can pay without ETH | USDC only: clients pay the network cost in USDC; a fixed 0.10 USDC per payment comes out of your amount. |
+| Offer automatic payment for recurring services | Shows "Pay automatically every …" on invoices of recurring services (one button per network you accept). |
 | Public callback base URL | Behind a proxy or tunnel, or when the server answers more than one hostname: the public `https://…/callback/gw` address P2Flux sends its confirmations to. Otherwise the company's hostname is used. The client's own browser always uses the address Blesta is opened at. |
 
 ## How it works
@@ -50,6 +62,29 @@ payment to the client's account and applied to the open renewal invoice by Blest
 365 days. The client can stop at any time from the P2Flux payment page; if you cancel the service in
 Blesta, the next charge that still arrives is kept as credit and collection is stopped.
 
+**USDT on Tron.** With **USDT on Tron** only, the button is **Pay with USDT (Tron)** and the payment
+goes straight to your Tron wallet (from 1 USDT; a smaller invoice shows that USDT is not available). With
+**both**, the client clicks **Pay with USDC or USDT** and picks the network in P2Flux's checkout (below
+1 USD the payment is USDC only). It is one payment either way: whichever network pays first counts, and a
+second payment on the other network is never applied to the invoice again (the gateway log shows it when
+the client's browser reports it; refund it from the wallet that received it). The Tron checkout window
+does not report back to the page, so the page asks the gateway every few seconds and moves on as soon as
+P2Flux's notification recorded the payment. A Tron payment's transaction id in Blesta is the Tron
+transaction as Tronscan shows it (64 characters, no `0x`), and its reference id starts with `tron:`; a USDC
+payment looks exactly as before. Clients pay from TronLink or another Tron wallet; the checkout shows the
+network fee before they pay (they may need a little TRX).
+
+**Automatic payment on Tron.** With Tron on, recurring invoices also offer **Pay automatically every …
+with USDT (Tron)**. A subscription stays on the network the client approved it on: a Tron one is a Tron
+P2Flux link, collected by P2Flux on Tron, and recorded exactly like a Base one (the first period pays the
+invoice, later ones become credit for the renewal invoice). Each Tron renewal also covers its own network
+fee in USDT, never more than the maximum the client approved. A renewal P2Flux cannot collect (the network
+fee above that maximum, not enough USDT, permissions changed) is **on hold**: nothing is recorded, the
+gateway log shows it as failed with the reason, P2Flux keeps trying, and the renewal invoice stays open,
+so Blesta's own reminders and suspension settings apply as for any unpaid invoice; a later payment
+reactivates the service as Blesta is set to. Moving a subscription to the other network is a new
+subscription from a new invoice.
+
 **Switching the network or the wallet** in the settings invalidates every payment page started
 before; pay pages are valid for a day. A test payment is never recorded once the gateway is on
 Mainnet. (Real payments made while the gateway was temporarily switched to test mode are still
@@ -72,16 +107,22 @@ because the client was deleted), add the transaction by hand with the transactio
 A warning "no webhook for this payment" means P2Flux could not watch that payment: it is then recorded
 when the client's browser returns.
 
-**Refunds.** Blesta cannot send a P2Flux refund: a refund is a transfer from your own wallet. Use the
-P2Flux refund page, or for automatic payments send it to an address the client gives you.
+**Refunds.** Blesta cannot send a P2Flux refund: a refund is a transfer from your own wallet, and Blesta
+never records one as refunded. USDC: use the P2Flux refund page, or for automatic payments send it to an
+address the client gives you. USDT on Tron: **Refund** on a Tron payment's transaction prepares the
+refund with P2Flux (no more than was paid) and the message gives the page to send it from with your
+Tron wallet; record it in Blesta once it is sent. The Tron side of a both-networks payment and Tron
+subscription charges are refunded by hand to an address the client gives you.
 
 ## Development
 
 ```
-dev/vendor-sdk.sh ../p2flux_sdk_php v0.15.0   # vendor the PHP SDK (namespace rewritten)
+dev/vendor-sdk.sh ../p2flux_sdk_php v0.17.0   # vendor the PHP SDK (namespace rewritten)
 php tests/bridge.php                           # pure rules
 php tests/gateway.php                          # the gateway on a stand-in for Blesta, offline
 php tests/flows.php                            # whole flows against a scripted P2Flux API
+php tests/tron.php                             # USDT on Tron, scripted Base + Tron API
+php tests/upgrade.php                          # 1.1.0 (git tag) vs this tree, Base-only install
 dev/docker-compose.yml                         # local Blesta 6 (needs the Blesta zip and a licence)
 tests/harness/                                 # a stand-in for Blesta's classes, to run the gateway
                                                # against the P2Flux test API without Blesta

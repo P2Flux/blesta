@@ -300,7 +300,7 @@ $g->refund('tron:' . $tpay->reference, $txid, 4.0);
 check('part of the payment: by hand (Blesta marks the whole transaction refunded), no call', str_contains(json_encode($g->Input->errors()), 'refund.full_only') && $GLOBALS['api']['calls'] === []);
 $g = harness_gateway($both);
 $g->refund('tron:' . $dual->reference, substr($tronLeg, 2), 10.0);
-check('both-networks payment paid on Tron: by hand (the API cannot yet), no call', str_contains(json_encode($g->Input->errors()), 'P2flux.!error.refund.tron_manual') && $GLOBALS['api']['calls'] === []);
+check('A: both-networks payment paid on Tron: the refund page too (no call yet)', str_contains(json_encode($g->Input->errors()), 'P2flux.!error.refund.tron_page') && $GLOBALS['api']['calls'] === []);
 $g = harness_gateway($both);
 $g->refund('tron:' . $owner . ':1', $renewal['transaction_id'], 10.0);
 check('Tron subscription charge: by hand, no call', str_contains(json_encode($g->Input->errors()), 'P2flux.!error.refund.tron_manual') && $GLOBALS['api']['calls'] === []);
@@ -316,8 +316,8 @@ check('the refund page: amount, payment, the Tron wallet, not refunded', str_sta
 $late = P2fluxBridge::sign('p2flux|harness-system-key', ['rf' => $tpay->id, 'co' => 1, 'x' => time() - 1]);
 check('an expired or forged link: no page, no call', outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $late], [])) === 'page:P2flux.refund.expired'
     && $rp(['do' => 'sign', 't' => $rt . 'x']) === 'json:{"error":"expired"}' && $GLOBALS['api']['calls'] === []);
-$other = P2fluxBridge::sign('p2flux|harness-system-key', ['rf' => $dual->id, 'co' => 1, 'x' => time() + 600]);
-check('a link for a payment the Tron API cannot refund (both-networks): refused', $rp(['do' => 'sign', 't' => $other]) === 'json:{"error":"expired"}');
+$other = P2fluxBridge::sign('p2flux|harness-system-key', ['rf' => $dual2->id, 'co' => 1, 'x' => time() + 600]);
+check('a link for a both-networks payment paid in USDC on Base (refunded as before, not here): refused', $rp(['do' => 'sign', 't' => $other]) === 'json:{"error":"expired"}');
 check('the token rides in the POST body only (a link with it in the query does nothing)', outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $rt], ['do' => 'sign'])) === 'json:{"error":"expired"}');
 $_SERVER['HTTP_ORIGIN'] = 'https://evil.example';
 check('a POST from another origin is refused', $rp(['do' => 'sign']) === 'json:{"error":"forbidden"}');
@@ -403,7 +403,8 @@ check('two verifies of one refund: one refunded transaction', str_starts_with($f
 $stale = row($tpay->id);
 $stale->state = 'paid'; // read before a parallel request marked it refunded
 check('...even when both read the payment before either marked it (the mark is atomic)',
-    outcome(fn () => invoke(harness_gateway($both), 'refundVerify', $stale, $rtx, '10000000')) === 'json:{"status":"refunded"}');
+    outcome(fn () => invoke(harness_gateway($both), 'refundVerify', ['record' => $stale, 'dup' => false, 'tron' => true, 'wallet' => TRON_WALLET, 'units' => '10000000',
+        'original' => ['intent' => $tpay->intent, 'tx_id' => $txid]], $rtx)) === 'json:{"status":"refunded"}');
 $g = harness_gateway($both);
 check('a webhook for a refunded payment changes nothing', outcome(fn () => $g->validate(['a' => 'hook', 'k' => $tpay->id], [])) === 'returned:null' && row($tpay->id)->state === 'refunded');
 
@@ -704,6 +705,233 @@ $bo = harness_gateway($baseOnly)->buildProcess(['client_id' => 7], 24.0, [['id' 
 outcome(fn () => harness_gateway($baseOnly)->validate(query($bo['pay_url']), []));
 check('a Base-only payment is not (1.1.0: the browser and the webhook)', !P2fluxBridge::dualToken(newest('pay')->intent));
 @unlink($memo);
+
+echo "backend A-H: duplicate payments, refunds by reference, one open refund, the real Tron window\n";
+/** A dual (both-networks) payment record for $amount, created through the pay page. */
+$dualRow = static function (float $amount) use ($both): object {
+    $v = harness_gateway($both)->buildProcess(['client_id' => 7], $amount, [['id' => 201, 'amount' => $amount]], ['description' => 'Invoice #201']);
+    outcome(fn () => harness_gateway($both)->validate(query($v['pay_url']), []));
+
+    return newest('pay');
+};
+/** The gateway log entries of $g that report a duplicate payment. */
+$dupLogs = static fn (object $g) => array_values(array_filter(array_map(static fn ($l) => json_decode((string) $l[2], true), $g->logs),
+    static fn ($e) => is_array($e) && isset($e['duplicate_payment'])));
+$dups = static fn (string $parent) => array_values(array_filter(rows(), static fn ($r) => $r['kind'] === 'dup' && $r['link_id'] === $parent));
+
+// --- B opt-in
+api_reset();
+$d1 = $dualRow(20.0);
+$sent = api_calls('/v1/payments')[0] ?? [];
+check('B: a both-networks payment asks P2Flux for payment.duplicate (its own webhook)', ($sent['notify_duplicates'] ?? null) === true && str_contains((string) $sent['notify_url'], 'a=hook'));
+api_reset();
+$GLOBALS['api']['no_duplicate_events'] = true;
+$d0 = $dualRow(20.5);
+$sent = api_calls('/v1/payments');
+check('B: an API from before duplicate events refuses the opt-in: the payment is still created, once more without it',
+    count($sent) === 2 && isset($sent[0]['notify_duplicates']) && !isset($sent[1]['notify_duplicates']) && $sent[1]['tron_recipient'] === TRON_WALLET && P2fluxBridge::dualToken($d0->intent));
+api_reset();
+$tv = harness_gateway($tronOnly)->buildProcess(['client_id' => 7], 20.0, [['id' => 201, 'amount' => 20.0]], ['description' => 'Invoice #201']);
+outcome(fn () => harness_gateway($tronOnly)->validate(query($tv['pay_url']), []));
+$bv = harness_gateway($baseOnly)->buildProcess(['client_id' => 7], 20.0, [['id' => 201, 'amount' => 20.0]], ['description' => 'Invoice #201']);
+outcome(fn () => harness_gateway($baseOnly)->validate(query($bv['pay_url']), []));
+check('B: Tron-only and Base-only payments ask for nothing new', !isset(api_calls('/tron/v1/payments')[0]['notify_duplicates']) && !isset(api_calls('/v1/payments')[0]['notify_duplicates'])
+    && array_keys(api_calls('/v1/payments')[0]) === ['recipient', 'amount', 'notify_url', 'merchant_ref']);
+
+// --- E + B: the API's one payment, and the others listed beside it
+$leg = hexof('d1-tron', 32);
+$dupBase = hexof('d1-dup-base', 32);
+$dupTron = substr(hexof('d1-dup-tron', 32), 2);
+$coin = hexof('d1-coin-change', 32);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'tx_hash' => $leg, 'reference' => $d1->reference, 'amount' => '20.00', 'refund_reference' => 'tron:' . substr($leg, 2),
+    'duplicates' => [
+        ['network' => 'base', 'tx_id' => $dupBase, 'amount' => '20.00', 'amount_units' => '20000000', 'refund_reference' => 'base:' . $dupBase],
+        ['network' => 'tron', 'tx_id' => $dupTron, 'amount' => '20.5', 'amount_units' => '20500000', 'refund_reference' => 'tron:' . $dupTron],
+        ['network' => 'tron', 'tx_id' => $leg, 'amount_units' => '20000000', 'refund_reference' => 'tron:' . substr($leg, 2)], // its own payment: never
+        ['network' => 'tron', 'coin_change' => true, 'tx_id' => $coin, 'amount' => '20.00', 'amount_units' => '20000000'],
+    ]];
+$g = harness_gateway($both);
+http_response_code(200);
+$paid = invoke($g, 'confirmHook', row($d1->id), json_encode(['id' => '0xd1', 'type' => 'payment.paid', 'data' => ['network' => 'tron', 'intent' => $d1->intent, 'reference' => $d1->reference, 'tx_hash' => $leg]]));
+check('E: the invoice is paid once, by the API\'s one payment, for its own amount', is_array($paid) && $paid['transaction_id'] === substr($leg, 2) && $paid['amount'] === '20.00'
+    && $paid['invoices'] === json_decode(row($d1->id)->invoices, true) && row($d1->id)->tx_hash === substr($leg, 2));
+$rows1 = $dups($d1->id);
+$byTx = array_column($rows1, null, 'tx_hash');
+check('B: each other payment kept once, on its own refund reference (its own payment never)', count($rows1) === 3 && isset($byTx[$dupBase], $byTx[$dupTron], $byTx[substr($coin, 2)]) && !isset($byTx[substr($leg, 2)]));
+check('B: ...with what arrived, the payment\'s client and invoices, refund due', $byTx[$dupTron]['amount'] === '20.50' && $byTx[$dupBase]['amount'] === '20.00'
+    && $byTx[$dupBase]['state'] === 'due' && $byTx[$dupTron]['state'] === 'due' && $byTx[$dupBase]['client_id'] === 7 && $byTx[$dupBase]['invoices'] === row($d1->id)->invoices);
+check('B: a coin change (no refund reference) is kept for a refund by hand', $byTx[substr($coin, 2)]['state'] === 'manual');
+$entries = $dupLogs($g);
+$entry = array_column($entries, null, 'tx')[$dupBase] ?? [];
+check('B: one failed log entry each: "Duplicate payment received - refund due", network, tx, amount, refund reference, its refund page',
+    count($entries) === 3 && ($entry['duplicate_payment'] ?? '') === 'Duplicate payment received - refund due' && $entry['network'] === 'base'
+    && $entry['amount'] === '20.00 USDC' && $entry['refund_reference'] === 'base:' . $dupBase && str_contains((string) $entry['refund_page'], 'a=refund&t=')
+    && (array_column($entries, null, 'tx')[$dupTron]['amount'] ?? '') === '20.50 USDT' && !isset(array_column($entries, null, 'tx')[substr($coin, 2)]['refund_page'])
+    && logged($g, 'Duplicate payment received', true));
+$g = harness_gateway($both);
+invoke($g, 'recover', row($d1->id), 0);
+invoke($g, 'duplicates', row($d1->id), $GLOBALS['api']['verdict']);
+check('B: told again (recovery, another answer): nothing new, no second report', count($dups($d1->id)) === 3 && $dupLogs($g) === []);
+check('B: a duplicate\'s own record hears no webhook (never paid, no API call)', ($api0 = count($GLOBALS['api']['calls'])) >= 0
+    && invoke(harness_gateway($both), 'confirmHook', (object) $byTx[$dupBase], json_encode(['type' => 'subscription.charged', 'data' => []])) === null && count($GLOBALS['api']['calls']) === $api0);
+
+$odd = hexof('d1-odd', 32);
+invoke(harness_gateway($both), 'duplicates', row($d1->id), ['duplicates' => [['network' => 'base', 'tx_id' => $odd, 'amount_units' => '1000000', 'refund_reference' => 'base:' . hexof('d1-other', 32)]]]);
+check('B: a refund reference that names another transaction is not taken: refunded by hand', (array_column($dups($d1->id), null, 'tx_hash')[$odd]['state'] ?? '') === 'manual');
+api_reset();
+$d9 = $dualRow(20.25);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'base', 'tx_hash' => hexof('d9-win', 32), 'reference' => $d9->reference, 'amount' => '20.25',
+    'duplicates' => [['network' => 'tron', 'tx_id' => hexof('d9-dup', 32), 'amount_units' => '20250000', 'refund_reference' => 'tron:' . substr(hexof('d9-dup', 32), 2)]]];
+$r9 = invoke(harness_gateway($both), 'recover', row($d9->id), 0);
+check('B: a payment recovered (webhook lost) records its duplicates too; the invoice paid by the winner', is_array($r9) && $r9['transaction_id'] === hexof('d9-win', 32)
+    && count($dups($d9->id)) === 1 && $dups($d9->id)[0]['tx_hash'] === substr(hexof('d9-dup', 32), 2));
+
+// --- B: payment.duplicate on a paid payment, checked with the API (recover must list that transaction)
+api_reset();
+$late = hexof('d1-late-dup', 32);
+$event = static fn (string $tx, ?object $row = null) => json_encode(['id' => '0xdd', 'type' => 'payment.duplicate', 'data' => ['network' => 'base', 'intent' => ($row ?? $d1)->intent,
+    'reference' => ($row ?? $d1)->reference, 'tx_hash' => $tx, 'refund_reference' => 'base:' . $tx]]);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'tx_hash' => $leg, 'reference' => $d1->reference, 'amount' => '20.00', 'duplicates' => []];
+$g = harness_gateway($both);
+http_response_code(200);
+check('B: a payment.duplicate recover does not confirm: nothing kept', invoke($g, 'confirmHook', row($d1->id), $event($late)) === null && count($dups($d1->id)) === 4
+    && count(api_calls('/v1/payments/recover')) === 1);
+$GLOBALS['api']['verdict']['duplicates'] = [['network' => 'base', 'tx_id' => $late, 'amount_units' => '20000000', 'refund_reference' => 'base:' . $late]];
+$g = harness_gateway($both);
+check('B: confirmed by recover: kept and reported, the invoice untouched', invoke($g, 'confirmHook', row($d1->id), $event($late)) === null && count($dups($d1->id)) === 5
+    && count($dupLogs($g)) === 1 && row($d1->id)->tx_hash === substr($leg, 2) && row($d1->id)->state === 'paid' && http_response_code() === 200);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'tx_hash' => $leg, 'reference' => $d1->reference, 'amount' => '20.00', 'duplicates' => [], 'duplicates_incomplete' => true];
+$e = null;
+try {
+    invoke(harness_gateway($both), 'confirmHook', row($d1->id), $event(hexof('d1-unread', 32)));
+} catch (P2FluxBlesta\Vendor\P2Flux\P2FluxException $e) {
+}
+check('B: the other network unreadable: an exception (validate answers 503, the event comes again), nothing kept', $e && $e->action === 'RETRY_LATER' && count($dups($d1->id)) === 5);
+api_reset();
+$trow = row($tpay->id);
+check('B: a Tron-only payment never opted in: payment.duplicate is not asked about', invoke(harness_gateway($both), 'confirmHook', $trow, $event($late, $trow)) === null && $GLOBALS['api']['calls'] === []);
+
+// --- A + F: refund a duplicate (its own page, its own amount; never a Blesta refund)
+api_reset();
+$baseLink = (string) $entry['refund_page'];
+$dt = query($baseLink)['t'];
+check('A: the duplicate\'s link works for 90 days', ($dd = P2fluxBridge::open('p2flux|harness-system-key', $dt)) !== null && $dd['dp'] === $byTx[$dupBase]['id'] && $dd['x'] > time() + 89 * 86400);
+$dp = static fn (array $post, string $t) => outcome(fn () => harness_gateway($both)->validate(['a' => 'refund'], $post + ['t' => $t]));
+$page = json_decode(substr(outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $dt], [])), 7), true) ?: [];
+check('A: the page: the duplicate, 20.00 USDC, its transaction, no signature needed', ($page['duplicate'] ?? null) === true && $page['coin'] === 'USDC' && $page['signed'] === false
+    && $page['amount'] === '20.00' && $page['tx'] === $dupBase && $page['refunded'] === false);
+check('A: a USDC duplicate has nothing to sign', $dp(['do' => 'sign'], $dt) === 'json:{"error":"unknown"}' && $GLOBALS['api']['calls'] === []);
+$prepared = $dp(['do' => 'prepare'], $dt);
+$prep = api_calls('/v1/refunds/prepare')[0] ?? [];
+check('A: prepared on the Base API by its refund reference, for what arrived, with no merchant token', $prepared === 'json:' . json_encode(['url' => 'https://pay-test.p2flux.com/#/refund/p2r1.k1.e30.mac'])
+    && $prep === ['intent' => $d1->intent, 'refund_reference' => 'base:' . $dupBase, 'amount' => '20000000']
+    && !isset($GLOBALS['api']['headers']['/v1/refunds/prepare'][0]['p2flux-merchant-token']) && api_calls('/tron/v1/merchant-token') === []);
+check('A: reserved first: a second prepare is refused before any call', str_starts_with($dp(['do' => 'prepare'], $dt), 'json:{"status":"open"') && count(api_calls('/v1/refunds/prepare')) === 1
+    && str_starts_with(row($byTx[$dupBase]['id'])->state, 'rf:') && row($d1->id)->state === 'paid');
+$rtxB = hexof('d1-dup-refund', 32);
+$GLOBALS['api']['refund_verdict'] = [200, ['status' => 'REFUNDED', 'refund_tx_hash' => $rtxB]];
+$g = harness_gateway($both);
+$done = outcome(fn () => $g->validate(['a' => 'refund'], ['do' => 'verify', 'tx' => $rtxB, 't' => $dt]));
+$asked = api_calls('/v1/refunds/verify')[0] ?? [];
+check('A: verified by the same reference and amount', ($asked['refund_reference'] ?? '') === 'base:' . $dupBase && ($asked['refund_amount'] ?? '') === '20000000' && ($asked['refund_tx_hash'] ?? '') === $rtxB);
+check('A: REFUNDED is recorded on the duplicate only: no Blesta transaction, the payment untouched', $done === 'json:{"status":"refunded"}' && row($byTx[$dupBase]['id'])->state === 'refunded'
+    && row($d1->id)->state === 'paid' && logged($g, '"refunded":"' . $dupBase . '"'));
+check('A: once refunded: no second prepare, no call', $dp(['do' => 'prepare'], $dt) === 'json:{"status":"refunded"}' && count(api_calls('/v1/refunds/prepare')) === 1);
+
+api_reset();
+$tronLink = (string) (array_column($dupLogs(harness_gateway($both)), null, 'tx')[$dupTron]['refund_page'] ?? '');
+$tt = P2fluxBridge::sign('p2flux|harness-system-key', ['dp' => $byTx[$dupTron]['id'], 'co' => 1, 'x' => time() + 600]);
+check('A: a USDT duplicate needs the Tron wallet\'s signature: refused without it, nothing reserved', $dp(['do' => 'prepare'], $tt) === 'json:{"error":"signature"}'
+    && $GLOBALS['api']['calls'] === [] && row($byTx[$dupTron]['id'])->state === 'due');
+$sign = json_decode(substr($dp(['do' => 'sign'], $tt), 5), true);
+check('A: ...the message is for the Tron wallet the payment named', ($sign['wallet'] ?? '') === TRON_WALLET);
+$GLOBALS['api']['refund_error'] = [409, ['error' => 'REFUND_IN_PROGRESS', 'action' => 'WAIT', 'reason' => 'REFUND_EXECUTING', 'refund_amount_units' => '6000000', 'expires_at' => time() + 600, 'reserved' => true]];
+$open = $dp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => $sig], $tt);
+check('F: P2Flux holds another open refund: shown (its amount, a page sending it), nothing new prepared', str_starts_with($open, 'json:{"status":"open"')
+    && str_contains($open, 'P2flux.refund.in_progress') && str_contains($open, '6.00') && str_contains($open, 'USDT') && str_contains($open, 'P2flux.refund.in_progress_reserved'));
+$tp = api_calls('/v1/refunds/prepare');
+check('F: asked once with the Tron wallet\'s token and the tron: reference (no blind retry); the duplicate is free again',
+    count($tp) === 1 && $tp[0]['refund_reference'] === 'tron:' . $dupTron && $tp[0]['amount'] === '20500000'
+    && ($GLOBALS['api']['headers']['/v1/refunds/prepare'][0]['p2flux-merchant-token'] ?? '') === MERCHANT_TOKEN && row($byTx[$dupTron]['id'])->state === 'due');
+$GLOBALS['api']['refund_error'] = null;
+check('A: then prepared: P2Flux\'s Tron refund page', $dp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => $sig], $tt) === 'json:' . json_encode(['url' => 'https://pay-test.p2flux.com/#/refund/p2trefund1.k1.e30.mac']));
+$GLOBALS['api']['refund_verdict'] = [400, ['error' => 'REFUND_TRANSACTION_MISMATCH']];
+check('A: a transfer P2Flux does not match records nothing', $dp(['do' => 'verify', 'tx' => hexof('nope', 32)], $tt) === 'json:{"status":"mismatch","code":"REFUND_TRANSACTION_MISMATCH"}'
+    && str_starts_with(row($byTx[$dupTron]['id'])->state, 'rf:'));
+$coinLink = P2fluxBridge::sign('p2flux|harness-system-key', ['dp' => $byTx[substr($coin, 2)]['id'], 'co' => 1, 'x' => time() + 600]);
+check('A: a coin change duplicate has no refund page (by hand)', outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $coinLink], [])) === 'page:P2flux.refund.expired');
+$forged = P2fluxBridge::sign('p2flux|harness-system-key', ['dp' => $d1->id, 'co' => 1, 'x' => time() + 600]);
+check('A: a duplicate link naming a payment record is refused', outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $forged], [])) === 'page:P2flux.refund.expired');
+
+// --- A: the both-networks payment itself, paid in USDT: refunded through the Base API by its refund reference
+api_reset();
+$g = harness_gateway($both);
+$g->refund('tron:' . $d1->reference, substr($leg, 2), 20.0);
+preg_match('#\?a=refund&t=([^\]\s"]+)#', json_encode($g->Input->errors(), JSON_UNESCAPED_SLASHES), $m);
+$at = urldecode($m[1] ?? '');
+check('A: Refund in Blesta gives the refund page, no call', $at !== '' && $GLOBALS['api']['calls'] === []);
+$moved = ['tron_recipient' => 'TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj'] + $both; // the setting changed since the payment
+$page = json_decode(substr(outcome(fn () => harness_gateway($moved)->validate(['a' => 'refund', 't' => $at], [])), 7), true) ?: [];
+check('A: the page names the Tron wallet the USDT went to (from the payment), signed with TronLink', ($page['wallet'] ?? '') === TRON_WALLET && $page['coin'] === 'USDT' && $page['signed'] === true && $page['duplicate'] === false);
+$prepared = $dp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => $sig], $at);
+$prep = api_calls('/v1/refunds/prepare')[0] ?? [];
+check('A: prepared on the Base API by tron:<id> with the Tron wallet\'s token, in full', str_contains((string) (json_decode(substr($prepared, 5), true)['url'] ?? ''), '/#/refund/p2trefund1') && $prep === ['intent' => $d1->intent, 'refund_reference' => 'tron:' . substr($leg, 2), 'amount' => '20000000']
+    && ($GLOBALS['api']['headers']['/v1/refunds/prepare'][0]['p2flux-merchant-token'] ?? '') === MERCHANT_TOKEN && api_calls('/tron/v1/refunds/prepare') === []);
+$artx = substr(hexof('d1-refund', 32), 2);
+$GLOBALS['api']['refund_verdict'] = [200, ['status' => 'REFUNDED', 'network' => 'tron', 'refund_tx_hash' => '0x' . $artx]];
+$done = outcome(fn () => harness_gateway($both)->validate(['a' => 'refund'], ['do' => 'verify', 'tx' => $artx, 't' => $at]));
+$asked = api_calls('/v1/refunds/verify')[0] ?? [];
+$r = json_decode(substr($done, 9), true) ?: [];
+check('A: verified on the Base API by the reference (the Tron id with 0x); Blesta marks the payment refunded once',
+    ($asked['refund_reference'] ?? '') === 'tron:' . substr($leg, 2) && ($asked['refund_tx_hash'] ?? '') === '0x' . $artx
+    && ($r['status'] ?? '') === 'refunded' && $r['transaction_id'] === substr($leg, 2) && $r['reference_id'] === 'tron:' . $d1->reference && row($d1->id)->state === 'refunded');
+check('A: the duplicates stay as they were (their refunds are their own)', row($byTx[$dupBase]['id'])->state === 'refunded' && row($byTx[substr($coin, 2)]['id'])->state === 'manual');
+
+// --- F on a Tron payment's own refund
+api_reset();
+HarnessRecord::instance()->where('id', '=', $tpay->id)->update('p2flux_records', ['state' => 'paid']);
+$GLOBALS['api']['refund_error'] = [409, ['error' => 'REFUND_IN_PROGRESS', 'action' => 'WAIT', 'reason' => 'REFUND_SENT_UNVERIFIED', 'refund_amount_units' => '10000000', 'reserved' => false, 'refund_tx_id' => 'ab' . str_repeat('cd', 31)]];
+$open = $dp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => $sig], $rt);
+check('F: a Tron payment\'s open refund (its transfer already seen) is shown, asked once, the payment free again', str_contains($open, '"status":"open"')
+    && str_contains($open, 'P2flux.refund.in_progress_tx') && str_contains($open, 'ab' . str_repeat('cd', 31)) && count(api_calls('/tron/v1/refunds/prepare')) === 1 && row($tpay->id)->state === 'paid');
+$lang = [];
+include __DIR__ . '/../p2flux/language/en_us/p2flux.php';
+check('F: the words for it say never to send another', str_contains($lang['P2flux.refund.in_progress'], 'never send another') && isset($lang['P2flux.refund.in_progress_reserved'], $lang['P2flux.refund.in_progress_until'], $lang['P2flux.refund.in_progress_tx']));
+
+// --- G: the real Tron payment window
+api_reset();
+$gv = harness_gateway($tronOnly)->buildProcess(['client_id' => 7], 31.0, [['id' => 201, 'amount' => 31.0]], ['description' => 'Invoice #201']);
+outcome(fn () => harness_gateway($tronOnly)->validate(query($gv['pay_url']), []));
+$grow = newest('pay');
+HarnessRecord::instance()->where('id', '=', $grow->id)->update('p2flux_records', ['expires' => time() - 60]);
+$GLOBALS['api']['order_status'] = 'underpaid';
+$GLOBALS['harness_window'] = ['window' => 'open', 'expires_at' => time() + 900];
+$GLOBALS['api']['verdict'] = null;
+$wrap = $GLOBALS['harness_api'];
+$GLOBALS['harness_api'] = static function (string $path, array $payload, array $headers = []) use ($wrap) {
+    [$status, $body] = $wrap($path, $payload, $headers);
+
+    return [$status, str_starts_with($path, '/tron/v1/payments/') && is_array($body) ? ($GLOBALS['harness_window'] ?? []) + $body : $body];
+};
+$g = harness_gateway($tronOnly);
+invoke($g, 'recover', row($grow->id), 0);
+check('G: underpaid, its window extended by a part payment: not "refund it" yet; the wait is the real one', !logged($g, 'payment.underpaid') && (int) row($grow->id)->expires === $GLOBALS['harness_window']['expires_at']);
+$GLOBALS['harness_window'] = ['window' => 'open', 'expires_at' => time() - 3600];
+HarnessRecord::instance()->where('id', '=', $grow->id)->update('p2flux_records', ['state' => null]);
+invoke(harness_gateway($tronOnly), 'recover', row($grow->id), 0);
+check('G: never shortened', (int) row($grow->id)->expires > time());
+$GLOBALS['harness_window'] = ['window' => 'not_started', 'start_by' => time() + 99999, 'expires_at' => time() + 99999];
+HarnessRecord::instance()->where('id', '=', $grow->id)->update('p2flux_records', ['state' => null, 'expires' => time() - 60]);
+$g = harness_gateway($tronOnly);
+invoke($g, 'recover', row($grow->id), 0);
+check('G: "not started" invents no window: the closed one stands (underpaid is told once)', (int) row($grow->id)->expires < time() && logged($g, 'payment.underpaid', true));
+$GLOBALS['harness_api'] = $wrap;
+$GLOBALS['api']['order_status'] = 'none';
+
+// --- Base-only stores: nothing of this
+check('Base-only: no duplicate record ever comes from a Base-only payment', invoke(harness_gateway($baseOnly), 'duplicates', (object) ['intent' => newest('pay')->intent, 'tx_hash' => null, 'company_id' => 1],
+    ['duplicates' => [['network' => 'base', 'tx_id' => hexof('x1', 32), 'amount_units' => '1000000', 'refund_reference' => 'base:' . hexof('x1', 32)]]]) === null
+    && !array_filter(rows(), static fn ($r) => $r['kind'] === 'dup' && str_contains((string) $r['tx_hash'], substr(hexof('x1', 32), 2))));
 
 echo "texts and limits\n";
 check('periods over 366 days (both APIs refuse them) offer no automatic payment', P2fluxBridge::periodSeconds(2, 'year') === null && P2fluxBridge::periodSeconds(366, 'day') === 31622400

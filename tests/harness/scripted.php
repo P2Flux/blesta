@@ -10,6 +10,10 @@
  * as when P2Flux's watch capacity is full), 'keys' (webhook signing keys). Headers sent are
  * kept in $GLOBALS['api']['headers'] (path => list).
  *
+ * Backend A-H: a both-networks payment's `notify_duplicates` is echoed (signed into the intent as `nd`), or refused as
+ * INVALID_REQUEST with 'no_duplicate_events' (an API from before it); a Base refund by `refund_reference` `tron:` needs
+ * the Tron wallet's merchant token; 'refund_error' may be a whole [status, body] (REFUND_IN_PROGRESS).
+ *
  * As e209537: a Tron push refund (`p2t2` intent) is prepared only with a merchant token for the receiving wallet
  * (`p2flux-merchant-token`, from /tron/v1/merchant-token), else EXCHANGE_NOT_SELLER / MERCHANT_TOKEN_REQUIRED.
  */
@@ -61,15 +65,20 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload, array $
         case '/v1/capabilities':
             return [200, ['webhook_signing_keys' => $api['keys']]];
         case '/v1/payments':
+            if (!empty($api['no_duplicate_events']) && isset($payload['notify_duplicates'])) {
+                return [400, ['error' => 'INVALID_REQUEST']];
+            }
             $n = ++$api['n'];
             $reference = hexof("ref$n", 32);
 
             // The payload as core signs it: a Tron intent names its recipient, a Base one its Tron wallet (`tr`) if any.
             $own = ['reference' => $reference] + ($tron ? ['recipient' => tron_hex($payload['recipient'])] : [])
-                + (!$tron && isset($payload['tron_recipient']) ? ['tr' => tron_hex($payload['tron_recipient'])] : []);
+                + (!$tron && isset($payload['tron_recipient']) ? ['tr' => tron_hex($payload['tron_recipient'])] : [])
+                + (!empty($payload['notify_duplicates']) ? ['nd' => 1] : []);
 
             return [200, ['intent' => token($tron ? 'p2t2' : 'p2f1', $own), 'reference' => $reference, 'amount' => $payload['amount'],
-                'expires_at' => time() + 3600, 'notify_url' => empty($api['no_watch']) ? ($payload['notify_url'] ?? null) : null, 'pay' => []] + ($tron ? ['network' => 'tron'] : [])];
+                'expires_at' => time() + 3600, 'notify_url' => empty($api['no_watch']) ? ($payload['notify_url'] ?? null) : null, 'pay' => []] + ($tron ? ['network' => 'tron'] : [])
+                + (!empty($payload['notify_duplicates']) ? ['notify_duplicates' => true] : [])];
         case '/v1/payments/verify':
             if (is_array($api['verdict'])) {
                 return [200, $api['verdict']];
@@ -103,7 +112,16 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload, array $
                 return [403, ['error' => 'EXCHANGE_NOT_SELLER', 'action' => 'INVALID_REQUEST', 'reason' => 'MERCHANT_TOKEN_REQUIRED']];
             }
 
-            return $api['refund_error'] ? [400, ['error' => $api['refund_error']]] : [200, ['refund_token' => 'p2trefund1.k1.e30.mac', 'refund_amount' => '1']];
+            // A dual payment's USDT (`tron:` reference) on the Base API: only for the Tron wallet's merchant token.
+            if (!$tron && str_starts_with((string) ($payload['refund_reference'] ?? ''), 'tron:') && ($headers['p2flux-merchant-token'] ?? '') !== MERCHANT_TOKEN) {
+                return [403, ['error' => 'EXCHANGE_NOT_SELLER', 'action' => 'INVALID_REQUEST', 'reason' => 'MERCHANT_TOKEN_REQUIRED']];
+            }
+            if (is_array($api['refund_error'])) {
+                return $api['refund_error'];
+            }
+            $usdt = $tron || str_starts_with((string) ($payload['refund_reference'] ?? ''), 'tron:');
+
+            return $api['refund_error'] ? [400, ['error' => $api['refund_error']]] : [200, ['refund_token' => $usdt ? 'p2trefund1.k1.e30.mac' : 'p2r1.k1.e30.mac', 'refund_amount' => '1']];
         case '/v1/refunds/verify':
             return $api['refund_verdict'] ?? [409, ['network' => 'tron', 'status' => 'CONFIRMING', 'state' => 'confirming', 'refund_tx_id' => $payload['refund_tx_id'] ?? '']];
     }

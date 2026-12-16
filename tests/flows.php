@@ -199,7 +199,10 @@ check('...after asking the API as before', count(array_keys($api['calls'], '/v1/
 unset($_SERVER['HTTP_P2FLUX_SIGNATURE']);
 
 // The client subscribes again later (after stopping): a new link of their own, credited.
+check('while the first one collects, subscribing again is refused: no new link (senior round 3)', outcome(fn () => harness_gateway($meta)->validate($sub, [])) === 'page:P2flux.subscribed_already' && $api['links'] === 1);
+HarnessRecord::instance()->where('id', '=', $subRow['id'])->update('p2flux_records', ['state' => 'stopped']);
 check('subscribing again opens a new link', outcome(fn () => harness_gateway($meta)->validate($sub, [])) !== $started && $api['links'] === 2);
+HarnessRecord::instance()->where('id', '=', $subRow['id'])->update('p2flux_records', ['state' => 'active']);
 $second = current(array_filter(rows(), static fn ($r) => $r['kind'] === 'subscribe' && $r['id'] !== $subRow['id']));
 $again = $hook($meta, $second['id'], $charge(2, $hex('owner-again', 32), 0, '0x' . $second['id']));
 check('...and that signup is credited', is_array($again) && $again['status'] === 'approved');

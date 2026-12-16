@@ -584,19 +584,33 @@ check('another service: offered', count(array_filter(array_column($cv['buttons']
 $cv = harness_gateway($both)->buildProcess(['client_id' => 8], 10.0, [['id' => 202, 'amount' => 10.0]], ['description' => 'Invoice #202', 'recur' => $recur]);
 check('another client: offered', count(array_filter(array_column($cv['buttons'], 'subscribe'))) === 2);
 HarnessRecord::instance()->where('id', '=', $srow->id)->update('p2flux_records', ['state' => 'stopped']);
+// Signups started earlier in this run and never signed are older than the signing window here (they would hold the service).
+foreach (rows() as $r) {
+    if ($r['kind'] === 'subscribe' && empty($r['subscription_id'])) {
+        HarnessRecord::instance()->where('id', '=', $r['id'])->update('p2flux_records', ['created' => time() - 3600]);
+    }
+}
 $cv = harness_gateway($both)->buildProcess(['client_id' => 7], 10.0, [['id' => 202, 'amount' => 10.0]], ['description' => 'Invoice #202', 'recur' => $recur]);
 check('once it is stopped: offered again', count(array_filter(array_column($cv['buttons'], 'subscribe'))) === 2);
-// Two at once (a page opened before the first signup, $cv above): never stopped here, but logged.
+// A page opened while nothing collected ($cv above), clicked once one collects: refused, no link (senior round 3).
 HarnessRecord::instance()->where('id', '=', $srow->id)->update('p2flux_records', ['state' => 'active']);
+$links0 = count(api_calls('/tron/v1/links')) + count(api_calls('/v1/links'));
+check('a stale page\'s subscribe button while an automatic payment collects: refused, no new link',
+    outcome(fn () => harness_gateway($both)->validate(query($cv['buttons'][2]['url']), [])) === 'page:P2flux.subscribed_already' && count(api_calls('/tron/v1/links')) + count(api_calls('/v1/links')) === $links0);
+// A link opened while nothing collected, signed after another one started collecting: the new one is stopped, never the old.
+HarnessRecord::instance()->where('id', '=', $srow->id)->update('p2flux_records', ['state' => 'stopped']);
 outcome(fn () => harness_gateway($both)->validate(query($cv['buttons'][2]['url']), []));
 $second = newest('subscribe');
+HarnessRecord::instance()->where('id', '=', $srow->id)->update('p2flux_records', ['state' => 'active']);
 $secondSub = hexof('second-sub', 32);
 $GLOBALS['api']['subscribers'][$second->link_id][$secondSub] = ['subscription_id' => $secondSub, 'payer' => PAYER, 'state' => 'active', 'last_period' => 0,
     'tag' => '0x' . $second->id, 'last_tx' => substr(hexof('second-0', 32), 2), 'paid_count' => 1];
 $g = harness_gateway($both);
 $res = invoke($g, 'confirmHook', row($second->id), json_encode(['id' => '0xsec', 'type' => 'subscription.charged', 'data' => ['network' => 'tron', 'link_id' => $second->link_id, 'subscription_id' => $secondSub, 'period_index' => 0]]));
-check('a second automatic payment for the same service: recorded (the client paid), not stopped', is_array($res) && api_calls('/tron/v1/links/stop') === []);
-check('...and logged for the admin with both subscriptions', (bool) array_filter($g->logs, static fn ($l) => $l[1] === false && str_contains((string) $l[2], 'two automatic payments')
+$stops = api_calls('/tron/v1/links/stop');
+check('a second automatic payment for the same service: its payment recorded (the client paid), the NEW one stopped, the existing one untouched',
+    is_array($res) && count($stops) === 1 && strtolower((string) ($stops[0]['subscription_id'] ?? '')) === $secondSub && row($srow->id)->state === 'active');
+check('...and logged for the admin with both subscriptions', (bool) array_filter($g->logs, static fn ($l) => $l[1] === false && str_contains((string) $l[2], 'second automatic payment for the same service was stopped')
     && str_contains((string) $l[2], $owner) && str_contains((string) $l[2], $secondSub)));
 
 echo "re-signing a held Tron subscription\n";
@@ -705,6 +719,68 @@ $bo = harness_gateway($baseOnly)->buildProcess(['client_id' => 7], 24.0, [['id' 
 outcome(fn () => harness_gateway($baseOnly)->validate(query($bo['pay_url']), []));
 check('a Base-only payment is not (1.1.0: the browser and the webhook)', !P2fluxBridge::dualToken(newest('pay')->intent));
 @unlink($memo);
+
+echo "senior round 3: one automatic payment per service (pending signups, two tabs, double click)\n";
+$models = getenv('HARNESS_MODELS');
+putenv('HARNESS_MODELS={"Invoices":{"301":{"id_code":"INV-301","line_items":[{"service_id":88}]}},"Services":{"88":{"status":"active"}}}');
+api_reset();
+$page9 = static fn () => harness_gateway($both)->buildProcess(['client_id' => 9], 10.0, [['id' => 301, 'amount' => 10.0]], ['description' => 'Invoice #301', 'recur' => $recur]);
+$subs9 = static fn () => array_values(array_filter(rows(), static fn ($r) => $r['kind'] === 'subscribe' && (int) $r['client_id'] === 9));
+$tabA = $page9();
+$tabB = $page9();
+check('R3: nothing started: both networks offered', count(array_filter(array_column($tabA['buttons'], 'subscribe'))) === 2 && !isset($tabA['pending_signup']));
+$baseUrl = $tabA['buttons'][1]['url'];
+check('R3: tab A starts on Base: one link, one record', str_starts_with(outcome(fn () => harness_gateway($both)->validate(query($baseUrl), [])), 'redirect:') && count($subs9()) === 1);
+check('R3: a double click is the same signup: no second link or record', str_starts_with(outcome(fn () => harness_gateway($both)->validate(query($baseUrl), [])), 'redirect:')
+    && count($subs9()) === 1 && count(api_calls('/v1/links')) + count(api_calls('/tron/v1/links')) === 1);
+check('R3: tab B (opened before) clicks Tron: refused while A waits for its wallet, no link', outcome(fn () => harness_gateway($both)->validate(query($tabB['buttons'][2]['url']), [])) === 'page:P2flux.signup_pending_page'
+    && count($subs9()) === 1 && api_calls('/tron/v1/links') === []);
+$tabC = $page9();
+$subC = array_values(array_filter($tabC['buttons'], static fn ($b) => $b['subscribe']));
+check('R3: the page meanwhile: only the started signup\'s own button ("continue"), with when another can start', count($subC) === 1 && $subC[0]['url'] === $baseUrl
+    && $subC[0]['label'] === 'P2flux.subscribe_continue' && str_contains((string) ($tabC['pending_signup'] ?? ''), 'P2flux.signup_pending'));
+// Two tabs clicking at the same moment: both pass the check; the earlier record wins, the later is void.
+$first9 = $subs9()[0];
+HarnessRecord::instance()->where('id', '=', $first9['id'])->update('p2flux_records', ['created' => time() - 3600]); // A's window is over
+api_reset();
+$GLOBALS['api']['on_link'] = static function () use ($both, $tabB): void {
+    $GLOBALS['r3_inner'] = outcome(fn () => harness_gateway($both)->validate(query($tabB['buttons'][1]['url']), [])); // tab B, Base, inside tab A's click
+};
+$late = outcome(fn () => harness_gateway($both)->validate(query($tabA['buttons'][2]['url']), [])); // tab A, Tron
+$all9 = $subs9();
+$void = array_values(array_filter($all9, static fn ($r) => ($r['state'] ?? '') === 'void'));
+$live = array_values(array_filter($all9, static fn ($r) => ($r['state'] ?? '') !== 'void'));
+check('R3: two signups at the same moment (two tabs, both networks; tab B reopens A\'s earlier Base link): one stays, the other is void and not opened',
+    count($all9) === 2 && count($void) === 1 && $late === 'page:P2flux.signup_pending_page' && P2fluxBridge::tronToken((string) $void[0]['link'])
+    && count($live) === 1 && $live[0]['id'] === $first9['id'] && (int) $live[0]['created'] >= time() - 5);
+// The same with two new links (another page's offer inside this click): the later record steps back.
+HarnessRecord::instance()->where('id', '=', $first9['id'])->update('p2flux_records', ['created' => time() - 3600]);
+$tabBase = harness_gateway($baseOnly)->buildProcess(['client_id' => 9], 10.0, [['id' => 301, 'amount' => 10.0]], ['description' => 'Invoice #301 (another page)', 'recur' => $recur]);
+api_reset();
+$GLOBALS['api']['on_link'] = static function () use ($baseOnly, $tabBase): void {
+    $GLOBALS['r3_inner'] = outcome(fn () => harness_gateway($baseOnly)->validate(query($tabBase['buttons'][1]['url']), []));
+};
+$late2 = outcome(fn () => harness_gateway($both)->validate(query($tabA['buttons'][2]['url']), []));
+$new2 = array_values(array_filter($subs9(), static fn ($r) => !in_array($r['id'], array_column($all9, 'id'), true)));
+check('R3: two new links at the same moment: the one created inside the other\'s click stays, the other is void',
+    count($new2) === 2 && str_starts_with($GLOBALS['r3_inner'], 'redirect:') && $late2 === 'page:P2flux.signup_pending_page'
+    && count(array_filter($new2, static fn ($r) => ($r['state'] ?? '') === 'void')) === 1);
+foreach ($new2 as $r) {
+    HarnessRecord::instance()->where('id', '=', $r['id'])->update('p2flux_records', ['state' => 'void']); // out of the way for what follows
+}
+HarnessRecord::instance()->where('id', '=', $first9['id'])->update('p2flux_records', ['created' => time()]);
+$tabD = $page9();
+check('R3: a void signup holds nothing and is never continued: the winner\'s button only', count(array_filter(array_column($tabD['buttons'], 'subscribe'))) === 1);
+// Active: the status and how to manage it, never a subscribe button.
+$win = $live[0];
+HarnessRecord::instance()->where('id', '=', $win['id'])->update('p2flux_records', ['state' => 'active', 'subscription_id' => hexof('r3-sub', 32)]);
+$tabE = $page9();
+check('R3: active: no subscribe button; its status (amount, coin, network, period, since) and how to manage it instead',
+    array_filter(array_column($tabE['buttons'], 'subscribe')) === [] && ($tabE['subscribed'] ?? false) === true
+    && ($tabE['subscription']['coin'] ?? '') === 'USDC' && $tabE['subscription']['network'] === 'Base' && $tabE['subscription']['amount'] === '10.00' && $tabE['subscription']['since'] === gmdate('Y-m-d'));
+check('R3: active: a stale page\'s button is refused, nothing created, the active one untouched', outcome(fn () => harness_gateway($both)->validate(query($tabA['buttons'][1]['url']), [])) === 'page:P2flux.subscribed_already'
+    && count($subs9()) === 4 && row($win['id'])->state === 'active' && api_calls('/v1/links/stop') === [] && api_calls('/tron/v1/links/stop') === []);
+putenv('HARNESS_MODELS=' . $models);
 
 echo "backend A-H: duplicate payments, refunds by reference, one open refund, the real Tron window\n";
 /** A dual (both-networks) payment record for $amount, created through the pay page. */

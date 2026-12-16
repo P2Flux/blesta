@@ -243,28 +243,48 @@ class P2flux extends NonmerchantGateway
             'subscribe' => false,
         ]];
         $recur = $options['recur'] ?? null;
-        if (P2fluxBridge::canSubscribe(($this->meta['subscriptions'] ?? 'true') === 'true', $amount, $recur)
-            && $this->covering($data['c'], $this->serviceIds($data['i'])) !== []) {
-            // An automatic payment already pays for these services (either network): never a second one alongside it.
+        $canSubscribe = P2fluxBridge::canSubscribe(($this->meta['subscriptions'] ?? 'true') === 'true', $amount, $recur);
+        $services = $canSubscribe ? $this->serviceIds($data['i']) : [];
+        $active = $canSubscribe ? $this->covering($data['c'], $services) : [];
+        $pending = $canSubscribe && $active === [] ? $this->pendingSignups($data['c'], $services) : [];
+        $every = $canSubscribe ? $this->every((int) $recur['term'], (string) $recur['period']) : '';
+        if ($active !== []) {
+            /* An automatic payment already pays for these services (either network): never a second one alongside it,
+             * and never a replacement from here. Its status and how to manage it are shown instead (senior round 3). */
             $this->view->set('subscribed', true);
-        } elseif (P2fluxBridge::canSubscribe(($this->meta['subscriptions'] ?? 'true') === 'true', $amount, $recur)) {
+            $this->view->set('subscription', $this->subscriptionStatus($active[0], $every));
+        } elseif ($canSubscribe) {
             $data['p'] = P2fluxBridge::periodSeconds($recur['term'], $recur['period']);
             $data['t'] = (int) $recur['term'];
             $data['u'] = (string) $recur['period'];
-            $every = $this->every((int) $recur['term'], (string) $recur['period']);
             $this->view->set('every', $every);
             // A subscription stays on the network the client authorises it on: one button per network.
             if ($base) {
                 $url = $this->browserUrl(['a' => 'subscribe', 't' => P2fluxBridge::sign($this->key(), $data)]);
                 $this->view->set('subscribe_url', $url);
-                $buttons[] = ['url' => $url, 'label' => Language::_($tron ? 'P2flux.subscribe_base' : 'P2flux.subscribe', true, $every), 'state' => '', 'subscribe' => true];
+                $buttons[] = ['url' => $url, 'label' => Language::_($tron ? 'P2flux.subscribe_base' : 'P2flux.subscribe', true, $every), 'state' => '', 'subscribe' => true,
+                    'offer' => hash('sha256', 'subscribe|' . P2fluxBridge::offer($data))];
             }
             if ($tron) {
                 $token = P2fluxBridge::sign($this->key(), $data + $tronData + ['n' => 'tron']);
                 $url = $this->browserUrl(['a' => 'subscribe', 't' => $token]);
                 $this->view->set('subscribe_tron_url', $url);
                 $buttons[] = ['url' => $url, 'label' => Language::_('P2flux.subscribe_tron', true, $every),
-                    'state' => $this->browserUrl(['a' => 'state', 's' => 'subscribe', 't' => $token]), 'subscribe' => true];
+                    'state' => $this->browserUrl(['a' => 'state', 's' => 'subscribe', 't' => $token]), 'subscribe' => true,
+                    'offer' => hash('sha256', 'subscribe|' . P2fluxBridge::offer($data + $tronData + ['n' => 'tron']))];
+            }
+            if ($pending !== []) {
+                /* A signup for these services was started a moment ago and waits for its wallet: only its own button stays
+                 * (it continues the same link: a double click or a second tab is the same signup), never another one. */
+                $buttons = array_values(array_filter($buttons, static fn ($b) => !$b['subscribe'] || ($b['offer'] ?? '') === $pending[0]->token_hash));
+                foreach ($buttons as &$button) {
+                    if ($button['subscribe']) {
+                        $button['label'] = Language::_('P2flux.subscribe_continue', true);
+                    }
+                }
+                unset($button);
+                $this->view->set('pending_signup', Language::_('P2flux.signup_pending', true, gmdate('H:i', (int) $pending[0]->created) . ' UTC',
+                    gmdate('H:i', (int) $pending[0]->created + self::SIGNUP_PENDING) . ' UTC'));
             }
         }
         $this->view->set('buttons', $buttons);
@@ -1044,8 +1064,17 @@ class P2flux extends NonmerchantGateway
 
             // One subscription link per offer until someone subscribes through it: a client who signs up again
             // later (after stopping) gets a new link of their own, so the new signup is never taken for a stranger.
-            $record = $existing && !empty($existing->link) && empty($existing->subscription_id)
+            $record = $existing && !empty($existing->link) && empty($existing->subscription_id) && ($existing->state ?? '') !== 'void'
                 && (int) ($existing->expires ?? 0) > time() + 60 ? $existing : null;
+            // Never two automatic payments for one service (a page opened before the first signup, another tab, the other
+            // network): an active one, or another signup still waiting for its wallet, refuses a new one here.
+            $services = $this->serviceIds($data['i']);
+            if ($this->covering((int) $data['c'], $services) !== []) {
+                return $this->page('P2flux.subscribed_already');
+            }
+            if (array_filter($this->pendingSignups((int) $data['c'], $services, $record->id ?? ''), static fn ($r) => $r->token_hash !== $hash) !== []) {
+                return $this->page('P2flux.signup_pending_page');
+            }
             if (!$record) {
                 $id = P2fluxBridge::newId();
                 // A Tron subscription is a Tron link (its own network; renewals collected by P2Flux on Tron).
@@ -1063,8 +1092,22 @@ class P2flux extends NonmerchantGateway
                 }
                 $record = $this->newRecord($id, 'subscribe', $hash, $data, [
                     'link' => $link['link'], 'manage' => $link['manage'], 'link_id' => $linkId,
-                    'service_ids' => json_encode($this->serviceIds($data['i'])), 'expires' => (int) $link['expires_at'],
+                    'service_ids' => json_encode($services), 'expires' => (int) $link['expires_at'],
                 ]);
+            } elseif ((int) $record->created <= time() - self::SIGNUP_PENDING) {
+                // The same offer's link opened again later: a signup waiting for its wallet from now on, as a new one.
+                $this->Record->where('id', '=', $record->id)->update(self::TABLE, ['created' => time()]);
+                $record->created = time();
+            }
+            /* Two clicks at the same moment (two tabs, both networks) both got past the check above: a signup that finds
+             * another one as recent as itself or older is void (its link is not opened here, and never offered again).
+             * At worst both step back and the client clicks again; never two. */
+            foreach ($this->pendingSignups((int) $data['c'], $services, (string) $record->id) as $rival) {
+                if ((int) $rival->created <= (int) $record->created) {
+                    $this->Record->where('id', '=', $record->id)->update(self::TABLE, ['state' => 'void']);
+
+                    return $this->page('P2flux.signup_pending_page');
+                }
             }
             // The tag ties the signup of this link to this record.
             $this->redirect($client->checkoutLink('link', $record->link) . '~0x' . $record->id);
@@ -1306,18 +1349,30 @@ class P2flux extends NonmerchantGateway
 
             return;
         }
+        $overlap = [];
         if (empty($record->subscription_id)) {
-            // A second automatic payment for the same services (M1): never stopped here (the owner decides), but shown.
-            $others = $this->covering((int) $record->client_id, json_decode((string) $record->service_ids, true) ?: [], (string) $record->id);
-            if ($others !== []) {
-                $this->log($this->requestUri(), json_encode(['warning' => 'two automatic payments for the same service: stop the one you do not want in its P2Flux overview, or ask the client',
-                    'client_id' => (int) $record->client_id, 'new' => $subscription, 'existing' => array_column(array_map('get_object_vars', $others), 'subscription_id')]), 'output', false);
+            /* A second automatic payment for the same services (a link signed despite the checks in start()). Never two
+             * (senior round 3): the existing one is never touched; the new one is stopped once P2Flux confirms the
+             * existing one still collects. Its first payment is recorded below (the client paid it: credit if the
+             * invoice is paid already) and the admin is told. An existing one P2Flux reports ended is updated instead. */
+            foreach ($this->covering((int) $record->client_id, json_decode((string) $record->service_ids, true) ?: [], (string) $record->id) as $other) {
+                $state = $this->subscriberState($client, $other);
+                if ($state === 'active' || $state === null) {
+                    $overlap[] = (string) $other->subscription_id;
+                } else {
+                    $this->Record->where('id', '=', $other->id)->update(self::TABLE, ['state' => substr($state, 0, 16)]);
+                }
             }
         }
         $this->Record->where('id', '=', $record->id)->update(self::TABLE, [
             'subscription_id' => $subscription,
             'state' => substr((string) ($subscriber['state'] ?? ''), 0, 16),
         ]);
+        if ($overlap !== []) {
+            $this->stop($client, $record, $subscription, true);
+            $this->log($this->requestUri(), json_encode(['warning' => 'a second automatic payment for the same service was stopped; the existing one keeps collecting. Its first payment (if any) is recorded: refund it or keep it as credit',
+                'client_id' => (int) $record->client_id, 'stopped' => $subscription, 'existing' => $overlap]), 'output', false);
+        }
         if ($result['type'] === 'subscription.held') {
             /* Tron: this period's renewal is on hold (the network fee above what the client signed, too little USDT,
              * ...). Nothing was collected, so nothing is recorded: the renewal invoice stays open and Blesta's own
@@ -1538,6 +1593,50 @@ class P2flux extends NonmerchantGateway
             // Only one that collects: a suspended one (wallet empty, allowance spent) or an ended one does not.
             && ($r->state ?? '') === 'active'
             && array_intersect($serviceIds, json_decode((string) $r->service_ids, true) ?: []) !== []));
+    }
+
+    /** How long a started signup (its link opened, no subscription yet) holds the service: the wallet's signing window. */
+    private const SIGNUP_PENDING = 1800;
+
+    /** This client's signups for any of these services started in the last SIGNUP_PENDING seconds and not subscribed yet. */
+    private function pendingSignups(int $clientId, array $serviceIds, string $except = ''): array
+    {
+        if ($serviceIds === []) {
+            return [];
+        }
+        $rows = $this->Record->select()->from(self::TABLE)->where('kind', '=', 'subscribe')
+            ->where('company_id', '=', (int) Configure::get('Blesta.company_id'))->where('client_id', '=', $clientId)->fetchAll();
+        $rows = array_values(array_filter($rows, static fn ($r) => $r->id !== $except && empty($r->subscription_id) && ($r->state ?? '') !== 'void'
+            && (int) $r->created > time() - self::SIGNUP_PENDING && (int) ($r->expires ?? 0) > time()
+            && array_intersect($serviceIds, json_decode((string) $r->service_ids, true) ?: []) !== []));
+        usort($rows, static fn ($a, $b) => [(int) $a->created, (string) $a->id] <=> [(int) $b->created, (string) $b->id]);
+
+        return $rows;
+    }
+
+    /** P2Flux's state of a record's subscription ('active', 'ended', ...), or null when P2Flux could not be asked. */
+    private function subscriberState(P2FluxClient $client, $record): ?string
+    {
+        try {
+            foreach (($client->paymentLinkStatus(['manage' => (string) $record->manage])['subscribers'] ?? []) as $s) {
+                if (strtolower((string) ($s['subscription_id'] ?? '')) === (string) $record->subscription_id) {
+                    return (string) ($s['state'] ?? '');
+                }
+            }
+        } catch (P2FluxException $e) {
+            return null;
+        }
+
+        return null;
+    }
+
+    /** What the pay page says about an active automatic payment: network, amount, period, since when. */
+    private function subscriptionStatus($record, string $every): array
+    {
+        $tron = P2fluxBridge::tronToken((string) $record->link);
+
+        return ['coin' => $tron ? 'USDT' : 'USDC', 'network' => $tron ? 'Tron' : 'Base', 'amount' => (string) $record->amount,
+            'every' => $every, 'state' => (string) $record->state, 'since' => gmdate('Y-m-d', (int) $record->created)];
     }
 
     private function anyServiceCanceled($record): bool

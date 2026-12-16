@@ -28,7 +28,11 @@
   sends the USDT, and the transaction is marked refunded only after the Tron API says `REFUNDED`, once.
   Full amount only. Base refunds unchanged.
 - Subscribe buttons are not offered while an active (or held) automatic payment of the client covers the
-  invoice's services, on either network (Base too). Two active at once are logged, not stopped.
+  invoice's services, on either network (Base too); the page shows that payment's status and how to manage it.
+  A signup waiting for its wallet holds the service for 30 minutes (only its own "continue" button; others and
+  stale pages refused); two simultaneous signups cannot both win (the later is void). A second one signed anyway
+  is stopped (never the existing one) once P2Flux confirms the existing one still collects; its first payment is
+  recorded and logged for a refund or credit. No replacement from the pay page (senior round 3, item 6).
 - A held Tron subscription re-signed through the same link (same payer, or the old one ended `REPLACED`)
   replaces the old one on its record; its first charge is credit.
 - Review 2: notice events only with a valid signature, logged once with the API's numbers only (overpaid =

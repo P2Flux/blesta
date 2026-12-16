@@ -99,10 +99,25 @@ credit for the open renewal invoice; the old one is ended by P2Flux, or stopped 
 subscription to the other network is a new subscription from a new invoice.
 
 **One automatic payment per service.** While a client's automatic payment (either network) is active for a
-service (a Tron renewal on hold counts; a suspended or ended one does not), that service's invoices offer only the one-time payment. If two are active at once
-anyway (pages opened before the first signup), the gateway log shows it as failed with both subscriptions;
-stop the one you do not want in its P2Flux overview. Billing periods over 366 days offer no automatic
-payment (P2Flux does not take them).
+service (a Tron renewal on hold counts; a suspended or ended one does not), that service's invoices offer only
+the one-time payment, and show the automatic payment instead: amount, coin, network, period, since when, and how
+to manage it (cancel the service or ask you to stop it; the wallet can also revoke it). A signup that was
+started (its link opened) and waits for the wallet holds the service for 30 minutes: only its own button stays,
+as "Continue setting up the automatic payment" (a double click or a second tab is the same signup); the other
+network's button is gone and a page opened earlier is refused ("already being set up"). Two clicks at the very
+same moment (two tabs, both networks) cannot both win: a signup that finds another as recent is void and never
+opened (at worst both step back and the client clicks again). A subscribe link from a page opened while nothing
+was active is refused once one is. Never two automatic payments for one service, and an existing one is never
+stopped because a new one started: if a second one is signed anyway (an old link), the gateway asks P2Flux
+whether the existing one still collects; if so it stops the NEW one, records its first payment (the client paid
+it: credit if the invoice is paid already) and logs it as failed with both subscriptions - refund it or keep it as
+credit. If P2Flux reports the existing one ended, it is updated and the new one kept.
+There is no replacement from the pay page. To move an automatic payment to another wallet or network, stop the
+current one first (its P2Flux overview, or the client cancels it); the invoices then offer a new one. The only
+replacement the gateway takes is P2Flux's own: a Tron renewal on hold re-signed through the same link by the same
+payer (an explicit wallet signature). The old one is stopped only after the new one is active, and the new one
+pays the held period the old one never collected, so a period is never billed twice. Billing periods over 366 days
+offer no automatic payment (P2Flux does not take them).
 
 **Switching the network or the wallet** in the settings invalidates every payment page started
 before; pay pages are valid for a day. A test payment is never recorded once the gateway is on
@@ -151,7 +166,9 @@ every both-networks payment); recoveries and verifications report them too. On i
 received the duplicate signs P2Flux's merchant-token message first (a Base wallet such as MetaMask for USDC,
 TronLink for USDT; it moves nothing), so the link alone prepares nothing; P2Flux's refund page then sends it
 from that wallet. Once P2Flux confirms the refund it is marked on the duplicate and in the log, and nothing
-changes in Blesta. A duplicate P2Flux has no refund reference or amount for (a coin change, an amount it did
+changes in Blesta. A merchant whose Base receiving wallet is a Safe or another smart-contract wallet cannot sign on this
+page (it asks a 65-byte wallet signature): refund the duplicate by hand from that wallet to the wallet that paid,
+and paste the transaction on the page to have it checked and recorded. A duplicate P2Flux has no refund reference or amount for (a coin change, an amount it did
 not say) is logged "refund due" and refunded by hand. An older P2Flux API without refund references answers
 "refund it by hand".
 

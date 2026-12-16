@@ -22,7 +22,14 @@ $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
     </a>
     <?php } ?>
     <?php if (!empty($subscribed)) { ?>
+    <?php if (!empty($subscription)) { ?>
+    <div class="small mt-1 p2flux-subscription"><?php echo $this->Html->safe($this->_('P2flux.subscription_status', true, $subscription['amount'], $subscription['coin'], $subscription['network'], $subscription['every'], $subscription['since'])); ?></div>
+    <?php } ?>
     <div class="small text-muted mt-1"><?php $this->_('P2flux.subscribed'); ?></div>
+    <div class="small text-muted mt-1"><?php $this->_('P2flux.subscribed_manage'); ?></div>
+    <?php } ?>
+    <?php if (!empty($pending_signup)) { ?>
+    <div class="small text-muted mt-1 p2flux-pending"><?php echo $this->Html->safe($pending_signup); ?></div>
     <?php } ?>
     <?php if ($p2flux_subscribe) { ?>
     <div class="small text-muted mt-1"><?php $this->_('P2flux.subscribe_note'); ?></div>

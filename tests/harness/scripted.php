@@ -98,6 +98,12 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload, array $
                 ? [200, ['merchant_token' => MERCHANT_TOKEN, 'expires_at' => time() + 30 * 86400]]
                 : [401, ['error' => 'INVALID_SIGNATURE']];
         case '/v1/links':
+            // A test may act while P2Flux creates the link (another tab clicking at the same moment).
+            if (is_callable($api['on_link'] ?? null)) {
+                $act = $api['on_link'];
+                $GLOBALS['api']['on_link'] = null;
+                $act();
+            }
             $n = ++$api['n'];
             $id = hexof("link$n", 16);
             $terms = ['c' => $tron ? NILE : BASE_SEPOLIA, 'i' => $id];

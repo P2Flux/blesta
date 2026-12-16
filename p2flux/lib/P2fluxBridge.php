@@ -234,11 +234,40 @@ final class P2fluxBridge
         if (!str_starts_with($token, 'p2l1.') && !str_starts_with($token, 'p2lm1.')) {
             return false;
         }
-        // <prefix>.<kid>.<payload>.<mac>: read without checking the MAC (the API checks it); only to pick the API.
-        $json = base64_decode(strtr(explode('.', $token)[2] ?? '', '-_', '+/'), true);
-        $payload = is_string($json) ? json_decode($json, true) : null;
+        $payload = self::payload($token);
 
         return is_array($payload) && in_array($payload['c'] ?? null, self::TRON_CHAINS, true);
+    }
+
+    /**
+     * A P2Flux token's payload (<prefix>.<kid>.<payload>.<mac>), read without checking the MAC: the API checks it.
+     * Only ever used to pick the API, or the wallet a payment went to; never to decide that money arrived.
+     */
+    public static function payload($token): ?array
+    {
+        $json = is_string($token) ? base64_decode(strtr(explode('.', $token)[2] ?? '', '-_', '+/'), true) : false;
+        $payload = is_string($json) ? json_decode($json, true) : null;
+
+        return is_array($payload) ? $payload : null;
+    }
+
+    /** A Base payment that also takes USDT on Tron (its intent names a Tron wallet, `tr`). */
+    public static function dualToken($token): bool
+    {
+        return is_string($token) && str_starts_with($token, 'p2f1.') && is_string(self::payload($token)['tr'] ?? null);
+    }
+
+    /** The Tron wallet a Tron payment (`p2t2` intent) pays, as base58; null when the intent does not say. */
+    public static function intentRecipient($intent): ?string
+    {
+        $hex = is_string($intent) && str_starts_with($intent, 'p2t') ? (self::payload($intent)['recipient'] ?? null) : null;
+        if (!is_string($hex) || preg_match('/^0x[0-9a-fA-F]{40}$/D', $hex) !== 1) {
+            return null;
+        }
+        $bytes = "\x41" . hex2bin(substr($hex, 2));
+        $address = self::base58Encode($bytes . substr(hash('sha256', hash('sha256', $bytes, true), true), 0, 4));
+
+        return self::validTronWallet($address) ? $address : null;
     }
 
     /**
@@ -250,6 +279,33 @@ final class P2fluxBridge
         $bare = strtolower((string) preg_replace('/^0x/i', '', (string) $id));
 
         return preg_match('/^[0-9a-f]{64}$/D', $bare) === 1 ? $bare : null;
+    }
+
+    /** Bytes to base58 (the inverse of base58Decode). */
+    private static function base58Encode(string $bytes): string
+    {
+        $digits = [];
+        foreach (str_split($bytes) as $char) {
+            $carry = ord($char);
+            foreach ($digits as $j => $digit) {
+                $carry += $digit << 8;
+                $digits[$j] = $carry % 58;
+                $carry = intdiv($carry, 58);
+            }
+            while ($carry > 0) {
+                $digits[] = $carry % 58;
+                $carry = intdiv($carry, 58);
+            }
+        }
+        $out = '';
+        for ($i = 0; $i < strlen($bytes) && $bytes[$i] === "\0"; $i++) {
+            $out .= '1';
+        }
+        foreach (array_reverse($digits) as $digit) {
+            $out .= self::BASE58[$digit];
+        }
+
+        return $out;
     }
 
     /** Base58 to bytes, or null. Pure PHP: no bcmath or gmp needed. */

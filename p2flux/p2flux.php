@@ -390,12 +390,13 @@ class P2flux extends NonmerchantGateway
         // A Tron payment of its own. (The Tron side of a both-networks payment, and subscription charges: by hand.)
         if (!$record || !self::refundable($record) || $record->tx_hash !== $tx) {
             $message = 'P2flux.!error.refund.tron_manual';
-        } elseif (($record->state ?? '') === 'refunded') {
+        } elseif (self::refundStage($record) === 'refunded') {
             $message = 'P2flux.!error.refund.done';
-        } elseif (($record->state ?? '') !== 'paid' || P2fluxBridge::units(P2fluxBridge::decimal($amount)) !== P2fluxBridge::units($record->amount)) {
+        } elseif (self::refundStage($record) === '' || P2fluxBridge::units(P2fluxBridge::decimal($amount)) !== P2fluxBridge::units($record->amount)) {
             // A different amount was paid, or a part is to be refunded: Blesta marks the whole transaction refunded.
             $message = 'P2flux.!error.refund.full_only';
         } else {
+            // Paid, or a refund prepared and not confirmed yet: the page (it refuses a second prepare, takes a paste).
             $page = $this->browserUrl(['a' => 'refund', 't' => P2fluxBridge::sign($this->key(), [
                 'rf' => $record->id, 'co' => (int) Configure::get('Blesta.company_id'), 'x' => time() + 3600,
             ])]);
@@ -413,13 +414,32 @@ class P2flux extends NonmerchantGateway
             && !empty($record->tx_hash) && P2fluxBridge::tronTx($record->tx_hash) === $record->tx_hash;
     }
 
+    /** How long a prepared refund holds the payment (P2Flux's refund token lives 15 minutes, plus settling). */
+    private const REFUND_HOLD = 1200;
+
+    /**
+     * Where a recorded payment stands for a refund: 'paid', 'refunding' (prepared at `rf:<unix>`, not confirmed),
+     * 'refunded', or '' (paid a different amount: credit, refunded by hand).
+     */
+    private static function refundStage($record): string
+    {
+        $state = (string) ($record->state ?? '');
+
+        return match (true) {
+            $state === 'paid', $state === 'refunded' => $state,
+            str_starts_with($state, 'rf:') => 'refunding',
+            default => '',
+        };
+    }
+
     /**
      * The refund page for one Tron payment, opened from the link Refund gave (signed, an hour). The page itself
      * (GET) and three calls from it (POST, the token in the body, same origin):
-     *   sign     the merchant-token message for the store's Tron wallet (TronLink signs it in the admin's browser:
-     *            it moves nothing);
-     *   prepare  that signature -> a merchant token, used for this one prepare call and never kept -> P2Flux's
-     *            refund page for the full amount (the merchant sends the USDT there, from the same wallet);
+     *   sign     the merchant-token message for the Tron wallet the payment went to (TronLink signs it in the admin's
+     *            browser: it moves nothing);
+     *   prepare  the payment is reserved first (`rf:<unix>`, atomic), then the signature -> a merchant token, used for
+     *            this one prepare call and never kept -> P2Flux's refund page for the full amount. While a prepared
+     *            refund may still be sent (20 minutes) no second one is prepared; a definite failure frees it at once;
      *   verify   a refund transaction (from P2Flux's page, or pasted) -> the Tron API's verdict. REFUNDED marks the
      *            Blesta transaction refunded, once; CONFIRMING asks to wait; anything else records nothing.
      */
@@ -429,17 +449,18 @@ class P2flux extends NonmerchantGateway
         $data = P2fluxBridge::open($this->key(), (string) ($do === '' ? ($get['t'] ?? '') : ($post['t'] ?? '')));
         $record = $data && (int) ($data['co'] ?? 0) === (int) Configure::get('Blesta.company_id') && (int) ($data['x'] ?? 0) > time()
             ? $this->record(['k' => (string) ($data['rf'] ?? '')]) : null;
-        if (!$record || !self::refundable($record)) {
+        if (!$record || !self::refundable($record) || self::refundStage($record) === '') {
             return $do === '' ? $this->page('P2flux.refund.expired') : $this->json(['error' => 'expired']);
         }
         $env = (string) $record->env;
-        $wallet = (string) ($this->meta['tron_recipient'] ?? '');
+        // The wallet this payment went to (from its intent), even if the settings name another one since.
+        $wallet = P2fluxBridge::intentRecipient((string) $record->intent) ?? (string) ($this->meta['tron_recipient'] ?? '');
         $units = (string) P2fluxBridge::units($record->amount);
         if ($do === '') {
             $this->view = $this->makeView('refund', 'default', str_replace(ROOTWEBDIR, '', dirname(__FILE__) . DS));
             Loader::loadHelpers($this, ['Html']);
             foreach (['token' => (string) $get['t'], 'amount' => $record->amount, 'tx' => $record->tx_hash, 'wallet' => $wallet,
-                'refunded' => ($record->state ?? '') === 'refunded', 'action' => $this->browserUrl(['a' => 'refund']),
+                'refunded' => self::refundStage($record) === 'refunded', 'action' => $this->browserUrl(['a' => 'refund']),
                 'origin' => P2fluxBridge::checkoutOrigin($env), 'test_mode' => $env === 'test'] as $k => $v) {
                 $this->view->set($k, $v);
             }
@@ -456,6 +477,7 @@ class P2flux extends NonmerchantGateway
         if (!P2fluxBridge::validTronWallet($wallet)) {
             return $this->json(['error' => 'no_wallet']);
         }
+        $claim = null;
         try {
             if ($do === 'sign') {
                 $issued = time();
@@ -464,7 +486,7 @@ class P2flux extends NonmerchantGateway
                     'message' => P2FluxClient::tronMerchantTokenMessage(P2fluxBridge::tronChain($env), $wallet, $issued, P2fluxBridge::apiUrl($env))]);
             }
             if ($do === 'prepare') {
-                if (($record->state ?? '') === 'refunded') {
+                if (self::refundStage($record) === 'refunded') {
                     return $this->json(['status' => 'refunded']);
                 }
                 $signature = (string) ($post['signature'] ?? '');
@@ -472,8 +494,19 @@ class P2flux extends NonmerchantGateway
                 if (($post['wallet'] ?? '') !== $wallet || abs(time() - $issued) > 240 || preg_match('/^(0x)?[0-9a-fA-F]{130}$/D', $signature) !== 1) {
                     return $this->json(['error' => 'signature']);
                 }
+                // One open refund per payment (the SDK leaves this to us): reserved before any token is asked for.
+                $since = (int) substr((string) $record->state, 3);
+                if (self::refundStage($record) === 'refunding' && $since > time() - self::REFUND_HOLD) {
+                    return $this->refundOpen($since);
+                }
+                $claim = 'rf:' . time();
+                if ($this->Record->where('id', '=', $record->id)->where('state', '=', (string) $record->state)->update(self::TABLE, ['state' => $claim])->rowCount() === 0) {
+                    return $this->refundOpen(time());
+                }
                 $token = $this->client($env)->createMerchantToken(['wallet' => $wallet, 'signature' => $signature, 'issued_at' => $issued]);
                 if (!is_string($token['merchant_token'] ?? null) || $token['merchant_token'] === '') {
+                    $this->release($record, $claim);
+
                     return $this->json(['error' => 'signature']);
                 }
                 // For this one call: never stored, never logged.
@@ -492,6 +525,10 @@ class P2flux extends NonmerchantGateway
                 // Unreachable: ask again. Refused (another transfer, another amount, recorded elsewhere): nothing recorded.
                 return $this->json($e->action === 'RETRY_LATER' || $e->action === 'WAIT' ? ['status' => 'confirming'] : ['status' => 'mismatch', 'code' => $e->status]);
             }
+            if ($claim !== null) {
+                // Nothing was prepared (P2Flux answers a refund token or nothing): the payment is free again.
+                $this->release($record, $claim);
+            }
 
             return $this->json(['error' => ($e->raw['reason'] ?? '') === 'MERCHANT_TOKEN_REQUIRED' || $e->status === 'EXCHANGE_NOT_SELLER' ? 'signature' : 'api', 'code' => $e->status]);
         }
@@ -499,12 +536,30 @@ class P2flux extends NonmerchantGateway
         return $this->json(['error' => 'unknown']);
     }
 
+    /** A refund was prepared at $since and may still be sent: no second one until it is confirmed or the hold ends. */
+    private function refundOpen(int $since)
+    {
+        return $this->json(['status' => 'open', 'message' => Language::_('P2flux.refund.open_already', true,
+            gmdate('H:i', $since) . ' UTC', gmdate('H:i', $since + self::REFUND_HOLD) . ' UTC')]);
+    }
+
+    /** Undo this request's refund reservation (only its own: a later one is left alone). */
+    private function release($record, string $claim): void
+    {
+        $this->Record->where('id', '=', $record->id)->where('state', '=', $claim)->update(self::TABLE, ['state' => (string) ($record->state ?? 'paid')]);
+    }
+
     /** A refund transaction for this payment: recorded in Blesta only once the Tron API says REFUNDED, and once. */
     private function refundVerify($record, string $tx, string $units)
     {
         $tx = (string) P2fluxBridge::tronTx($tx);
-        if (($record->state ?? '') === 'refunded') {
-            return $this->json(['status' => 'refunded']);
+        if (self::refundStage($record) === 'refunded') {
+            /* Marked here before Blesta edited its transaction: if that edit did not happen, hand it over again (Blesta
+             * finds the transaction by its id: an edit, never a second one). No API call either way. */
+            Loader::loadModels($this, ['Transactions']);
+            $transaction = $this->Transactions->getByTransactionId((string) $record->tx_hash, (int) $record->client_id);
+
+            return $transaction && ($transaction->status ?? '') !== 'refunded' ? self::refundedResult($record) : $this->json(['status' => 'refunded']);
         }
         if ($tx === '') {
             return $this->json(['error' => 'tx']);
@@ -519,12 +574,17 @@ class P2flux extends NonmerchantGateway
             return $this->json(['status' => 'mismatch', 'code' => (string) ($verdict['code'] ?? $verdict['error'] ?? $verdict['status'] ?? '')]);
         }
         // Once: a second verify of the same refund (two tabs, a reload) finds the record refunded and records nothing.
-        if ($this->Record->where('id', '=', $record->id)->where('state', '=', 'paid')->update(self::TABLE, ['state' => 'refunded'])->rowCount() === 0) {
+        if ($this->Record->where('id', '=', $record->id)->where('state', '=', (string) $record->state)->update(self::TABLE, ['state' => 'refunded'])->rowCount() === 0) {
             return $this->json(['status' => 'refunded']);
         }
         $this->log($this->requestUri(), json_encode(['refunded' => $record->tx_hash, 'refund_tx' => $tx, 'amount' => $record->amount]), 'output', true);
 
-        // Blesta finds the transaction by its id and marks it refunded. (The page asks again and hears "refunded".)
+        return self::refundedResult($record);
+    }
+
+    /** Blesta finds the payment's transaction by its id and marks it refunded. (The page asks again and hears "refunded".) */
+    private static function refundedResult($record): array
+    {
         return [
             'client_id' => (int) $record->client_id,
             'amount' => $record->amount,
@@ -547,9 +607,9 @@ class P2flux extends NonmerchantGateway
     /**
      * The pay page asks (every few seconds while a Tron checkout is open) whether the payment of its offer is
      * recorded: `{"done": true}` once it is (a subscription: its first charge). Only the signed offer from that page
-     * can ask, for a day after the page (L3), and the answer is a yes or no. A Tron payment not recorded yet is also
-     * asked of the Tron API (at most every 30 s per payment): a lost webhook still records it, through paid(). Then
-     * Blesta records it from this request, and the page's next ask hears "done".
+     * can ask, for a day after the page (L3), and the answer is a yes or no. A payment that can be paid in USDT and is
+     * not recorded yet is also asked of the API (at most every 30 s per payment): a lost webhook still records it,
+     * through paid(). Then Blesta records it from this request, and the page's next ask hears "done".
      */
     private function state(string $kind, string $token)
     {
@@ -560,13 +620,14 @@ class P2flux extends NonmerchantGateway
             $row = $this->Record->select()->from(self::TABLE)->where('token_hash', '=', hash('sha256', $kind . '|' . P2fluxBridge::offer($data)))
                 ->order(['created' => 'DESC'])->fetch();
         }
-        if ($row && $kind === 'pay' && empty($row->tx_hash) && P2fluxBridge::tronToken((string) $row->intent)) {
+        if ($row && $kind === 'pay' && empty($row->tx_hash) && self::recoverable($row)) {
             $recorded = $this->recover($row, 30);
             if ($recorded) {
                 return $recorded;
             }
         }
-        if (!$row || empty($row->tx_hash)) {
+        // Only a page's own, current token runs the pass: never anyone's guess.
+        if ($row && empty($row->tx_hash)) {
             $other = $this->recoverPending();
             if ($other) {
                 return $other;
@@ -578,27 +639,33 @@ class P2flux extends NonmerchantGateway
     /** File prefix (system temp dir) of the "recovery pass ran" memo, per company. */
     public const RECOVER_MEMO = 'p2flux-blesta-recover-';
 
+    /** An unpaid payment the API can be asked about: a Tron payment, or a Base payment that also takes USDT. */
+    private static function recoverable($row): bool
+    {
+        return P2fluxBridge::tronToken((string) $row->intent) || P2fluxBridge::dualToken((string) $row->intent);
+    }
+
     /**
-     * The recovery pass: unpaid Tron payments of the last two days whose webhook may have been lost (Blesta down
-     * longer than the retry window, a payment created without a webhook). Runs on the gateway's own traffic (a
-     * webhook, a pay page asking) at most once a minute, asks the Tron API about at most three payments, each less
-     * often the older it is, and records the first one found paid (Blesta records one payment per request; the next
-     * pass takes the next).
+     * The recovery pass: unpaid payments that take USDT (Tron, or both networks) of the last two days whose webhook
+     * may have been lost (Blesta down longer than the retry window, a payment created without a webhook). Runs on
+     * the gateway's own traffic (a webhook, a pay page asking) at most once a minute, asks the API about at most three
+     * payments, each less often the older it is, and records the first one found paid (Blesta records one payment
+     * per request; the next pass takes the next).
      */
     private function recoverPending()
     {
         $company = (int) Configure::get('Blesta.company_id');
         $memo = sys_get_temp_dir() . '/' . self::RECOVER_MEMO . md5((string) Configure::get('Blesta.system_key') . '|' . $company);
         $at = @filemtime($memo);
-        if ($at !== false && $at > time() - 60) {
+        // Without the memo the pass has no once-a-minute limit: then it does not run.
+        if (($at !== false && $at > time() - 60) || !@touch($memo)) {
             return null;
         }
-        @touch($memo);
         $rows = $this->Record->select()->from(self::TABLE)->where('kind', '=', 'pay')->where('tx_hash', '=', null)
             ->where('company_id', '=', $company)->where('expires', '>', time() - 2 * 86400)->fetchAll();
         $asked = 0;
         foreach ($rows as $row) {
-            if (!P2fluxBridge::tronToken((string) $row->intent) || $asked >= 3) {
+            if (!self::recoverable($row) || $asked >= 3) {
                 continue;
             }
             // Every 10 minutes at first, then a quarter of the payment's age: a few asks per abandoned payment.
@@ -616,27 +683,34 @@ class P2flux extends NonmerchantGateway
         return null;
     }
 
+    /** An unpaid payment's `state`: `ask:<unix>` (last asked), then the initial of the notice already logged, if any. */
     private static function askedAt($row): int
     {
-        return str_starts_with((string) ($row->state ?? ''), 'asked:') ? (int) substr((string) $row->state, 6) : 0;
+        return preg_match('/^ask:(\d+)/', (string) ($row->state ?? ''), $m) === 1 ? (int) $m[1] : 0;
+    }
+
+    private static function noticed($row): string
+    {
+        return preg_match('/^ask:\d+([lup])$/', (string) ($row->state ?? ''), $m) === 1 ? $m[1] : '';
     }
 
     /**
-     * Ask the Tron API whether this unpaid Tron payment was paid, at most once per $every seconds (claimed in the
-     * record, so parallel asks make one call). Found and valid: recorded through paid(), exactly as the webhook would.
-     * Late, underpaid or possible: logged for the merchant, nothing recorded (the API decides; they need accepting).
+     * Ask the API whether this unpaid payment was paid, at most once per $every seconds (claimed in the record, so
+     * parallel asks make one call). Found and valid: recorded through paid(), exactly as the webhook would. A Tron
+     * payment late, underpaid (only once its window closed) or possible: logged once for the merchant, nothing recorded.
      */
     private function recover($row, int $every)
     {
         if (self::askedAt($row) > time() - $every) {
             return null;
         }
-        $claimed = $this->Record->where('id', '=', $row->id)->where('tx_hash', '=', null)->where('state', '=', $row->state ?? null)
-            ->update(self::TABLE, ['state' => 'asked:' . time()]);
-        if ($claimed->rowCount() === 0) {
+        $claim = 'ask:' . time() . self::noticed($row);
+        if ($this->Record->where('id', '=', $row->id)->where('tx_hash', '=', null)->where('state', '=', $row->state ?? null)
+            ->update(self::TABLE, ['state' => $claim])->rowCount() === 0) {
             return null;
         }
         try {
+            // A Tron intent: the Tron API's search. Both networks: the Base API's, which also looks at the Tron side.
             $verdict = $this->client((string) $row->env)->recoverPayment((string) $row->intent);
         } catch (P2FluxException $e) {
             $this->log($this->requestUri(), json_encode(['recover' => $row->reference, 'status' => $e->status]), 'output', false);
@@ -648,11 +722,15 @@ class P2flux extends NonmerchantGateway
             $this->log($this->requestUri(), json_encode(['recovered' => $row->reference, 'tx' => $verdict['tx_id'] ?? $verdict['tx_hash'] ?? null]), 'output', true);
             $this->noteExtra($row, $verdict);
 
-            return $this->paid($row, (string) ($verdict['tx_id'] ?? $verdict['tx_hash'] ?? ''), (string) ($verdict['amount'] ?? ''), true);
+            return $this->paid($row, (string) ($verdict['tx_id'] ?? $verdict['tx_hash'] ?? ''), (string) ($verdict['amount'] ?? ''), self::onTron($verdict));
         }
         $status = (string) ($verdict['order_status'] ?? '');
-        if (in_array($status, ['late', 'underpaid', 'possible'], true)) {
-            $this->notice($row, 'payment.' . $status, $verdict);
+        // Underpaid inside the payment window: the rest may still come.
+        if (P2fluxBridge::tronToken((string) $row->intent) && in_array($status, ['late', 'underpaid', 'possible'], true)
+            && ($status !== 'underpaid' || (int) $row->expires < time()) && self::noticed($row) !== $status[0]
+            && $this->Record->where('id', '=', $row->id)->where('state', '=', $claim)
+                ->update(self::TABLE, ['state' => 'ask:' . self::askedAt((object) ['state' => $claim]) . $status[0]])->rowCount() > 0) {
+            $this->notice($row, 'payment.' . $status);
         }
 
         return null;
@@ -661,22 +739,18 @@ class P2flux extends NonmerchantGateway
     /**
      * USDT that reached the merchant's Tron wallet for this payment but did not pay the invoice (late, underpaid, a
      * possible payment), or more than the invoice (overpaid): one failed entry in the gateway log (Blesta: Logs,
-     * Gateway), with what to do. Never credited automatically, never more than once per payment by Blesta.
+     * Gateway), with what to do. Only numbers the API gave: the overpayment, from its paid and amount.
      */
-    private function notice($record, string $type, array $data): void
+    private function notice($record, string $type, ?int $extraUnits = null): void
     {
         $this->log($this->requestUri(), json_encode(array_filter([
             'notice' => $type,
             'reference' => $record->reference,
             'invoices' => json_decode((string) $record->invoices, true),
-            'amount' => $data['amount'] ?? null,
-            'paid' => $data['paid'] ?? $data['received'] ?? null,
-            'extra_units' => $data['extra_units'] ?? null,
-            'missing_units' => $data['missing_units'] ?? null,
-            'tx' => $data['tx_id'] ?? $data['tx_hash'] ?? null,
+            'extra_units' => $extraUnits,
             'action' => $type === 'payment.overpaid'
                 ? 'the invoice is paid; the extra USDT was not credited: refund it from your Tron wallet, or add it as credit by hand'
-                : 'USDT arrived but did not pay the invoice: accept it in P2Flux and record the payment by hand, or refund it from your Tron wallet',
+                : 'USDT arrived for this payment but did not pay the invoice: see the payment in P2Flux for the amounts, then accept it there and record it by hand, or refund it from your Tron wallet',
         ], static fn ($v) => $v !== null)), 'output', false);
     }
 
@@ -687,35 +761,67 @@ class P2flux extends NonmerchantGateway
     }
 
     /**
-     * A Tron payment event that pays no invoice by itself, confirmed with the Tron API before it is logged (notice()):
-     * the event's own words are never enough. An overpayment the API confirms also records the payment if the
-     * payment.paid event has not (paid() claims once); the extra is only logged.
+     * A Tron payment event that pays no invoice by itself. Only with a valid P2Flux signature (anything else: 401,
+     * no API call, nothing logged), then confirmed with the Tron API; the log carries only the API's numbers. An
+     * overpayment the API confirms also records the payment if the payment.paid event has not (paid() claims once).
      */
-    private function confirmNotice($record, string $type, array $data)
+    private function confirmNotice($record, string $type, string $body)
     {
+        $signature = (string) ($_SERVER['HTTP_P2FLUX_SIGNATURE'] ?? '');
         if (!P2fluxBridge::tronToken((string) $record->intent)) {
             return null;
         }
-        // Unreachable or still confirming: a P2FluxException, answered 503 so the event comes again.
-        $verdict = $this->client((string) $record->env)->recoverPayment((string) $record->intent);
-        $valid = ($verdict['valid'] ?? false) === true && strtolower((string) ($verdict['reference'] ?? '')) === strtolower((string) $record->reference);
-        if ($valid ? $type !== 'payment.overpaid' : 'payment.' . ($verdict['order_status'] ?? '') !== $type) {
-            $this->log($this->requestUri(), json_encode(['notice' => $type, 'confirmed' => false, 'api' => $valid ? 'paid' : ($verdict['order_status'] ?? null)]), 'output', false);
+        $client = $this->client((string) $record->env);
+        try {
+            if ($signature === '' || !function_exists('sodium_crypto_sign_verify_detached')) {
+                throw new P2FluxException('WEBHOOK_SIGNATURE_INVALID', 'INVALID_REQUEST');
+            }
+            // An old but genuine event is fine: what is logged comes from the API now, not from the event.
+            $client->verifyWebhook($body, $signature, ['tolerance_sec' => 7 * 86400]);
+        } catch (P2FluxException $e) {
+            if ($e->action !== 'INVALID_REQUEST') {
+                throw $e; // the signing keys could not be read: 503, the event comes again
+            }
+            http_response_code(401);
 
             return null;
         }
-        $this->notice($record, $type, $verdict + $data);
+        // Unreachable or still confirming: a P2FluxException, answered 503 so the event comes again.
+        $verdict = $client->recoverPayment((string) $record->intent);
+        $valid = ($verdict['valid'] ?? false) === true && strtolower((string) ($verdict['reference'] ?? '')) === strtolower((string) $record->reference);
+        $extra = self::extraUnits($verdict);
+        $status = (string) ($verdict['order_status'] ?? '');
+        if (!$valid && $type === 'payment.underpaid' && $status === 'underpaid' && (int) $record->expires >= time()) {
+            return null; // inside the payment window the rest may still come: nothing to tell yet
+        }
+        $confirmed = $valid ? $type === 'payment.overpaid' && $extra > 0 : 'payment.' . $status === $type;
+        if (!$confirmed) {
+            $this->log($this->requestUri(), json_encode(['notice' => $type, 'confirmed' => false, 'api' => $valid ? 'paid' : ($status ?: null)]), 'output', false);
+
+            return null;
+        }
+        $this->notice($record, $type, $valid ? $extra : null);
 
         return $valid && empty($record->tx_hash)
             ? $this->paid($record, (string) ($verdict['tx_id'] ?? $verdict['tx_hash'] ?? ''), (string) ($verdict['amount'] ?? ''), true)
             : null;
     }
 
-    /** A Tron verdict with more than was asked (extra_units): logged as an overpayment. */
+    /** More than was asked, in units, from the API's own verdict (paid, or received, minus amount); 0 when not more. */
+    private static function extraUnits(array $verdict): int
+    {
+        $paid = P2fluxBridge::units((string) ($verdict['paid'] ?? $verdict['received'] ?? ''));
+        $amount = P2fluxBridge::units((string) ($verdict['amount'] ?? ''));
+
+        return $paid !== null && $amount !== null && $paid > $amount ? $paid - $amount : 0;
+    }
+
+    /** A verdict that paid more than was asked: logged as an overpayment (never credited). */
     private function noteExtra($record, array $verdict): void
     {
-        if ((int) ($verdict['extra_units'] ?? 0) > 0) {
-            $this->notice($record, 'payment.overpaid', $verdict);
+        $extra = self::extraUnits($verdict);
+        if ($extra > 0) {
+            $this->notice($record, 'payment.overpaid', $extra);
         }
     }
 
@@ -940,7 +1046,7 @@ class P2flux extends NonmerchantGateway
         $type = (string) ($event['type'] ?? '');
         $isPay = $record->kind === 'pay';
         if ($isPay && self::isNotice($type)) {
-            return $this->confirmNotice($record, $type, is_array($event['data'] ?? null) ? $event['data'] : []);
+            return $this->confirmNotice($record, $type, $body);
         }
         if ($isPay !== ($type === 'payment.paid') || empty($isPay ? $record->reference : $record->link_id)) {
             return;
@@ -998,6 +1104,11 @@ class P2flux extends NonmerchantGateway
         $replaced = null;
         if (!empty($record->subscription_id) && $record->subscription_id !== $subscription) {
             $replaced = $this->replaces($client, $record, $subscriber);
+            if ($replaced === null && in_array($subscriber['state'] ?? '', ['ended', 'stopped'], true)
+                && strtolower((string) ($subscriber['tag'] ?? '')) === '0x' . $record->id) {
+                // This record's own earlier subscription (replaced, or stopped) telling it ended: nothing to stop.
+                return;
+            }
             if ($replaced === null) {
                 $this->stop($client, $record, $subscription, false);
 
@@ -1238,7 +1349,8 @@ class P2flux extends NonmerchantGateway
             ->where('company_id', '=', (int) Configure::get('Blesta.company_id'))->where('client_id', '=', $clientId)->fetchAll();
 
         return array_values(array_filter($rows, static fn ($r) => $r->id !== $except && !empty($r->subscription_id)
-            && !in_array((string) ($r->state ?? ''), ['stopped', 'ended', 'canceled', 'cancelled', 'replaced'], true)
+            // Only one that collects: a suspended one (wallet empty, allowance spent) or an ended one does not.
+            && ($r->state ?? '') === 'active'
             && array_intersect($serviceIds, json_decode((string) $r->service_ids, true) ?: []) !== []));
     }
 

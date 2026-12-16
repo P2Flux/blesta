@@ -59,6 +59,7 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
         mismatch: <?php echo json_encode($this->_('P2flux.refund.mismatch', true), $js); ?>,
         signature: <?php echo json_encode($this->_('P2flux.refund.signature', true), $js); ?>,
         expired: <?php echo json_encode($this->_('P2flux.refund.expired', true), $js); ?>,
+        pending: <?php echo json_encode($this->_('P2flux.refund.still_pending', true), $js); ?>,
         failed: <?php echo json_encode($this->_('P2flux.refund.failed', true), $js); ?>
     };
     var status = document.getElementById('p2flux-status');
@@ -91,7 +92,7 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
         check.disabled = true;
         say(text.checking);
         var left = 60;
-        (function ask() {
+        function ask() {
             post({ do: 'verify', tx: tx }).then(function (answer) {
                 if (answer && answer.status === 'refunded') {
                     document.getElementById('p2flux-refund').hidden = true;
@@ -102,10 +103,20 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
                     check.disabled = false;
                     return say(answer.status === 'mismatch' ? text.mismatch + (answer.code ? ' (' + answer.code + ')' : '') : fail(answer), 'bad');
                 }
+                again();
+            }).catch(again);
+        }
+        // Ever more slowly (5 s, then up to a minute) for about half an hour; then the admin can check again.
+        function again() {
+            if (left-- > 0) {
                 say(text.confirming);
-                if (left-- > 0) setTimeout(ask, 5000);
-            }).catch(function () { if (left-- > 0) setTimeout(ask, 5000); });
-        })();
+                return setTimeout(ask, Math.min(60000, 5000 * Math.ceil((60 - left) / 6)));
+            }
+            checking = false;
+            check.disabled = false;
+            say(text.pending, 'bad');
+        }
+        ask();
     }
 
     sign.addEventListener('click', function () {
@@ -129,6 +140,8 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
             return post({ do: 'prepare', wallet: request.wallet, issued_at: String(request.issued_at), signature: signature.indexOf('0x') === 0 ? signature : '0x' + signature });
         }).then(function (answer) {
             if (answer && answer.status === 'refunded') { document.getElementById('p2flux-refund').hidden = true; return say(text.recorded, 'ok'); }
+            // A refund prepared a moment ago (another tab, an earlier try) may still be sent: never a second one.
+            if (answer && answer.status === 'open') { sign.disabled = false; return say(answer.message, 'bad'); }
             if (!answer || !answer.url || answer.url.indexOf(origin + '/#/refund/') !== 0) throw new Error(fail(answer));
             open.href = answer.url;
             open.hidden = false;

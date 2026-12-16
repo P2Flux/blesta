@@ -62,6 +62,8 @@ $lang['P2flux.refund.recorded'] = 'Refund confirmed. The payment is marked refun
 $lang['P2flux.refund.mismatch'] = 'P2Flux could not match this transaction to a refund of this payment, so nothing was recorded. Check the transaction id; if the refund was only just sent, check again in a minute.';
 $lang['P2flux.refund.signature'] = 'P2Flux did not accept the signature. Nothing was sent. Sign again with the Tron wallet that received the payment.';
 $lang['P2flux.refund.expired'] = 'This refund link has expired or is not valid. Use Refund on the transaction in Blesta again.';
+$lang['P2flux.refund.open_already'] = 'A refund of this payment was prepared at %1$s and may still be sent. Finish it in its window, or paste its transaction id below. A new refund can be prepared after %2$s.';
+$lang['P2flux.refund.still_pending'] = 'The refund is still not confirmed. Check again later with the same transaction id; do not send it again.';
 $lang['P2flux.refund.failed'] = 'P2Flux could not do this right now. Nothing was sent; try again in a minute.';
 
 // Pay page
@@ -73,7 +75,7 @@ $lang['P2flux.subscribe_base'] = 'Pay automatically %1$s with USDC (Base)';
 $lang['P2flux.subscribe_tron'] = 'Pay automatically %1$s with USDT (Tron)';
 $lang['P2flux.tron_note'] = 'USDT on Tron: pay from TronLink or another Tron wallet. The payment window shows the network fee before you pay; it may need a little TRX. An automatic payment also covers each renewal\'s network fee in USDT, never more than the maximum you approve.';
 $lang['P2flux.tron_closed'] = 'If you paid, this page updates as soon as the payment is confirmed.';
-$lang['P2flux.subscribed'] = 'Automatic payment is already active for this service. You can still pay this invoice once.';
+$lang['P2flux.subscribed'] = 'Automatic payment is already active for this service. You can still pay this invoice once now; if the automatic payment also collects it, that payment becomes credit on your account.';
 $lang['P2flux.subscribe_note'] = 'You approve once in your wallet; each payment then goes to us automatically. You can stop it at any time from the payment page.';
 $lang['P2flux.waiting'] = 'Complete the payment in the P2Flux window…';
 $lang['P2flux.confirming'] = 'Your payment has been sent and is being confirmed. Do not pay again.';

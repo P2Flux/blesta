@@ -31,6 +31,12 @@
   invoice's services, on either network (Base too). Two active at once are logged, not stopped.
 - A held Tron subscription re-signed through the same link (same payer, or the old one ended `REPLACED`)
   replaces the old one on its record; its first charge is credit.
+- Review 2: notice events only with a valid signature, logged once with the API's numbers only (overpaid =
+  paid - amount; underpaid only after the window); one open Tron refund per payment (reserved before the merchant
+  token, 20 minutes, freed on failure); the refund page signs with the wallet the payment went to and keeps
+  checking; a refunded mark is handed to Blesta again if its transaction is not refunded yet; only `active`
+  subscriptions hide the subscribe button; no recovery pass for a made-up state token or without its memo;
+  both-networks payments are recovered through the Base API; a replaced subscription's own end is not stopped.
 - Periods over 366 days offer no automatic payment (both APIs refuse them).
 - Gateway name `P2Flux` (1.1.0: `P2Flux (USDC)`); settings and pay-page texts name both coins; "not
   available" names no coin.

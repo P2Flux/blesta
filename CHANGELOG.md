@@ -14,11 +14,26 @@
   by P2Flux on Tron, recorded like a Base one. `subscription.held` (a Tron renewal on hold) is logged as a
   failure with its reason and records nothing, so the renewal invoice stays open under Blesta's own
   suspension rules.
-- The pay page asks a new `?a=state` callback (signed offer, yes/no answer) while a Tron checkout is open,
-  because Tron checkout windows do not message the page.
-- Refunds: a Tron payment's **Refund** prepares the Tron refund and names the page to send it from;
-  nothing is recorded as refunded. Base refunds unchanged.
-- Gateway name `P2Flux (USDC, USDT)`; settings and pay-page texts name both coins.
+- The pay page asks a new `?a=state` callback (signed offer, valid a day after the page, yes/no answer) while
+  a Tron checkout is open, because Tron checkout windows do not message the page. For an unpaid Tron payment
+  it also asks the Tron API (at most every 30 s per payment) and records a payment whose webhook was lost.
+- Recovery pass for unpaid Tron payments (lost webhooks, closed pages): runs on the gateway's own traffic,
+  at most once a minute, up to three payments, each asked less often as it ages, for two days after expiry.
+- A Tron-only payment that P2Flux creates without a webhook is not opened (the client is asked to try later).
+- Tron `payment.late` / `underpaid` / `possible` / `overpaid`: confirmed with the Tron API and logged as
+  failed with what to do; never credited automatically (an overpayment pays the invoice once, the extra is
+  only logged).
+- Refunds: a Tron payment's **Refund** gives a link (an hour) to the gateway's refund page: TronLink signs the
+  merchant-token message, the token is used for that one prepare call and never stored, P2Flux's refund page
+  sends the USDT, and the transaction is marked refunded only after the Tron API says `REFUNDED`, once.
+  Full amount only. Base refunds unchanged.
+- Subscribe buttons are not offered while an active (or held) automatic payment of the client covers the
+  invoice's services, on either network (Base too). Two active at once are logged, not stopped.
+- A held Tron subscription re-signed through the same link (same payer, or the old one ended `REPLACED`)
+  replaces the old one on its record; its first charge is credit.
+- Periods over 366 days offer no automatic payment (both APIs refuse them).
+- Gateway name `P2Flux` (1.1.0: `P2Flux (USDC)`); settings and pay-page texts name both coins; "not
+  available" names no coin.
 - Upgrade: no database change; a Base-only install sends and records exactly what 1.1.0 did
   (`tests/upgrade.php`).
 - Vendored SDK: sdk-php feat/tron (UNRELEASED, dd6eacd); `dev/vendor-sdk.sh --unreleased`,

@@ -9,7 +9,7 @@ API key to set up.
 
 1. Download `p2flux-blesta-<version>.zip` from the [Blesta Marketplace](https://marketplace.blesta.com/extension/392) or the [releases](https://github.com/P2Flux/blesta/releases)
    and unpack it into `components/gateways/nonmerchant/` (you get `components/gateways/nonmerchant/p2flux/`).
-2. In Blesta: **Settings > Company > Payment Gateways > Available**, install **P2Flux (USDC, USDT)**.
+2. In Blesta: **Settings > Company > Payment Gateways > Available**, install **P2Flux**.
 3. Choose what you accept (USDC on Base, USDT on Tron, or both), enter the wallet for each, choose
    Mainnet or the test networks, save.
 
@@ -69,7 +69,15 @@ goes straight to your Tron wallet (from 1 USDT; a smaller invoice shows that USD
 second payment on the other network is never applied to the invoice again (the gateway log shows it when
 the client's browser reports it; refund it from the wallet that received it). The Tron checkout window
 does not report back to the page, so the page asks the gateway every few seconds and moves on as soon as
-P2Flux's notification recorded the payment. A Tron payment's transaction id in Blesta is the Tron
+the payment is recorded. While it asks, the gateway also asks the Tron API about that payment (at most every
+30 seconds), so a payment whose notification never arrived is still recorded. Payments whose notification
+was lost after the client closed the page are picked up by a recovery pass that runs on the gateway's own
+traffic (notifications, open pay pages; at most once a minute, a few payments each time, for two days after a
+payment expired). If P2Flux cannot watch a Tron payment (its capacity is full), the checkout is not opened
+and the client is asked to try again in a minute. USDT that reached your wallet but did not pay the invoice
+(paid after the payment window, too little, a transfer P2Flux could not tie to it) or more than the invoice
+is never credited automatically: the gateway log shows it as failed, confirmed with the Tron API, with what
+to do (accept it in P2Flux and record it by hand, or refund it). A Tron payment's transaction id in Blesta is the Tron
 transaction as Tronscan shows it (64 characters, no `0x`), and its reference id starts with `tron:`; a USDC
 payment looks exactly as before. Clients pay from TronLink or another Tron wallet; the checkout shows the
 network fee before they pay (they may need a little TRX).
@@ -82,8 +90,16 @@ fee in USDT, never more than the maximum the client approved. A renewal P2Flux c
 fee above that maximum, not enough USDT, permissions changed) is **on hold**: nothing is recorded, the
 gateway log shows it as failed with the reason, P2Flux keeps trying, and the renewal invoice stays open,
 so Blesta's own reminders and suspension settings apply as for any unpaid invoice; a later payment
-reactivates the service as Blesta is set to. Moving a subscription to the other network is a new
-subscription from a new invoice.
+reactivates the service as Blesta is set to. If the client signs the same subscription again to approve a
+higher network fee, the new subscription replaces the old one on the same record (its first charge becomes
+credit for the open renewal invoice; the old one is ended by P2Flux, or stopped by the gateway). Moving a
+subscription to the other network is a new subscription from a new invoice.
+
+**One automatic payment per service.** While a client's automatic payment (either network) is active or on
+hold for a service, that service's invoices offer only the one-time payment. If two are active at once
+anyway (pages opened before the first signup), the gateway log shows it as failed with both subscriptions;
+stop the one you do not want in its P2Flux overview. Billing periods over 366 days offer no automatic
+payment (P2Flux does not take them).
 
 **Switching the network or the wallet** in the settings invalidates every payment page started
 before; pay pages are valid for a day. A test payment is never recorded once the gateway is on
@@ -105,14 +121,18 @@ records are removed a month after they expired.
 payment shows there as confirmed but no transaction appears in Blesta (Blesta refused it, for example
 because the client was deleted), add the transaction by hand with the transaction hash from the log.
 A warning "no webhook for this payment" means P2Flux could not watch that payment: it is then recorded
-when the client's browser returns.
+when the client's browser returns (USDC; a Tron-only payment is not opened then, see above).
 
-**Refunds.** Blesta cannot send a P2Flux refund: a refund is a transfer from your own wallet, and Blesta
-never records one as refunded. USDC: use the P2Flux refund page, or for automatic payments send it to an
-address the client gives you. USDT on Tron: **Refund** on a Tron payment's transaction prepares the
-refund with P2Flux (no more than was paid) and the message gives the page to send it from with your
-Tron wallet; record it in Blesta once it is sent. The Tron side of a both-networks payment and Tron
-subscription charges are refunded by hand to an address the client gives you.
+**Refunds.** Blesta cannot send a P2Flux refund: a refund is a transfer from your own wallet. USDC: use the
+P2Flux refund page, or for automatic payments send it to an address the client gives you; Blesta records no
+refund. USDT on Tron (a Tron-only payment, full amount): **Refund** on its transaction gives a link to the
+gateway's refund page (valid for an hour). Open it in a browser with TronLink on the wallet that received
+the payment: TronLink signs a P2Flux message (it moves nothing), the gateway exchanges it for a P2Flux
+merchant token used for that one request and never stored, P2Flux prepares the refund, and P2Flux's refund
+page sends the USDT from your wallet. Keep the gateway page open: once the Tron API confirms the refund,
+the transaction is marked refunded in Blesta, once. A refund already sent from that wallet can be pasted
+there by its transaction id; it is recorded only if P2Flux matches it to this payment. Part of a payment,
+the Tron side of a both-networks payment and Tron subscription charges are refunded by hand.
 
 ## Development
 

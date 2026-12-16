@@ -1,16 +1,20 @@
 <?php
-// The admin's refund page for one USDT payment on Tron (opened from the link Refund in Blesta gives). TronLink in
-// this browser signs P2Flux's merchant-token message (it moves nothing); P2Flux prepares the refund; P2Flux's refund
-// page sends it from the same wallet. The transaction is marked refunded in Blesta only after the Tron API confirms
-// the refund. A refund sent by hand from that wallet can be pasted instead.
+// The admin's refund page for one USDT payment on Tron (opened from the link Refund in Blesta gives), or for one
+// duplicate payment (from its gateway log entry; USDT or USDC). For USDT, TronLink in this browser signs P2Flux's
+// merchant-token message (it moves nothing); P2Flux prepares the refund; P2Flux's refund page sends it from the same
+// wallet. A payment is marked refunded in Blesta only after P2Flux confirms the refund; a duplicate is marked on its own
+// record only (it was never a Blesta payment). A refund sent by hand from that wallet can be pasted instead.
 $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+$dup = !empty($duplicate);
+$signed = !isset($signed) || !empty($signed);
+$title = $dup ? 'P2flux.refund.dup_title' : 'P2flux.refund.title';
 ?><!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <meta name="referrer" content="no-referrer">
-<title><?php $this->_('P2flux.refund.title'); ?></title>
+<title><?php $this->_($title); ?></title>
 <style>
 body { font: 15px/1.5 system-ui, sans-serif; max-width: 34em; margin: 2.5em auto; padding: 0 1em; color: #1d2330; }
 h1 { font-size: 1.3em; }
@@ -24,16 +28,16 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
 </style>
 </head>
 <body>
-<h1><?php $this->_('P2flux.refund.title'); ?></h1>
+<h1><?php $this->_($title); ?></h1>
 <?php if (!empty($test_mode)) { ?><p class="muted"><?php $this->_('P2flux.test_notice'); ?></p><?php } ?>
 <div class="box">
-    <div><?php echo $this->Html->safe($this->_('P2flux.refund.amount', true, $amount)); ?></div>
+    <div><?php echo $this->Html->safe($dup ? $this->_('P2flux.refund.dup_amount', true, $amount, $coin ?? 'USDT') : $this->_('P2flux.refund.amount', true, $amount)); ?></div>
     <div class="muted"><?php $this->_('P2flux.refund.payment'); ?> <span class="mono"><?php echo $this->Html->safe($tx); ?></span></div>
-    <div class="muted"><?php $this->_('P2flux.refund.wallet'); ?> <span class="mono"><?php echo $this->Html->safe($wallet); ?></span></div>
+    <div class="muted"><?php $this->_($signed ? 'P2flux.refund.wallet' : 'P2flux.refund.wallet_base'); ?> <span class="mono"><?php echo $this->Html->safe($wallet); ?></span></div>
 </div>
 <div id="p2flux-refund"<?php if (!empty($refunded)) { ?> hidden<?php } ?>>
-    <p><?php $this->_('P2flux.refund.steps'); ?></p>
-    <button type="button" id="p2flux-sign"><?php $this->_('P2flux.refund.sign'); ?></button>
+    <p><?php $this->_($signed ? 'P2flux.refund.steps' : 'P2flux.refund.steps_base'); ?></p>
+    <button type="button" id="p2flux-sign"><?php $this->_($signed ? 'P2flux.refund.sign' : 'P2flux.refund.prepare'); ?></button>
     <a href="#" id="p2flux-open" class="button" hidden><?php $this->_('P2flux.refund.open'); ?></a>
     <div class="box">
         <label for="p2flux-tx" class="muted"><?php $this->_('P2flux.refund.paste'); ?></label>
@@ -41,12 +45,14 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
         <button type="button" id="p2flux-check"><?php $this->_('P2flux.refund.check'); ?></button>
     </div>
 </div>
-<div id="p2flux-status" class="status<?php echo !empty($refunded) ? ' ok' : ''; ?>" aria-live="polite"><?php if (!empty($refunded)) { $this->_('P2flux.refund.recorded'); } ?></div>
+<div id="p2flux-status" class="status<?php echo !empty($refunded) ? ' ok' : ''; ?>" aria-live="polite"><?php if (!empty($refunded)) { $this->_($dup ? 'P2flux.refund.dup_recorded' : 'P2flux.refund.recorded'); } ?></div>
 <script>
 (function () {
     var action = <?php echo json_encode($action, $js); ?>;
     var token = <?php echo json_encode($token, $js); ?>;
     var origin = <?php echo json_encode($origin, $js); ?>;
+    // USDT: TronLink signs first. A USDC duplicate: P2Flux prepares it at once.
+    var signed = <?php echo json_encode($signed); ?>;
     var text = {
         tronlink: <?php echo json_encode($this->_('P2flux.refund.tronlink', true), $js); ?>,
         wrongWallet: <?php echo json_encode($this->_('P2flux.refund.wrong_wallet', true), $js); ?>,
@@ -55,7 +61,7 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
         ready: <?php echo json_encode($this->_('P2flux.refund.ready', true), $js); ?>,
         checking: <?php echo json_encode($this->_('P2flux.refund.checking', true), $js); ?>,
         confirming: <?php echo json_encode($this->_('P2flux.refund.confirming', true), $js); ?>,
-        recorded: <?php echo json_encode($this->_('P2flux.refund.recorded', true), $js); ?>,
+        recorded: <?php echo json_encode($this->_($dup ? 'P2flux.refund.dup_recorded' : 'P2flux.refund.recorded', true), $js); ?>,
         mismatch: <?php echo json_encode($this->_('P2flux.refund.mismatch', true), $js); ?>,
         signature: <?php echo json_encode($this->_('P2flux.refund.signature', true), $js); ?>,
         expired: <?php echo json_encode($this->_('P2flux.refund.expired', true), $js); ?>,
@@ -119,7 +125,28 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
         ask();
     }
 
+    // P2Flux's answer to prepare: its refund page, or why not (an open refund, already refunded, an error).
+    function prepared(answer) {
+        if (answer && answer.status === 'refunded') { document.getElementById('p2flux-refund').hidden = true; return say(text.recorded, 'ok'); }
+        // A refund prepared a moment ago (another tab, an earlier try, or P2Flux's own open one) may still be sent: never a second one.
+        if (answer && answer.status === 'open') { sign.disabled = false; return say(answer.message, 'bad'); }
+        if (!answer || !answer.url || answer.url.indexOf(origin + '/#/refund/') !== 0) throw new Error(fail(answer));
+        open.href = answer.url;
+        open.hidden = false;
+        sign.hidden = true;
+        say(text.ready);
+    }
+    function failed(e) {
+        sign.disabled = false;
+        say(e && e.message ? e.message : text.failed, 'bad');
+    }
+
     sign.addEventListener('click', function () {
+        if (!signed) {
+            sign.disabled = true;
+            say(text.preparing);
+            return post({ do: 'prepare' }).then(prepared).catch(failed);
+        }
         var link = window.tronLink;
         if (!link && !window.tronWeb) return say(text.tronlink, 'bad');
         sign.disabled = true;
@@ -138,19 +165,7 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
             say(text.preparing);
             signature = String(signature);
             return post({ do: 'prepare', wallet: request.wallet, issued_at: String(request.issued_at), signature: signature.indexOf('0x') === 0 ? signature : '0x' + signature });
-        }).then(function (answer) {
-            if (answer && answer.status === 'refunded') { document.getElementById('p2flux-refund').hidden = true; return say(text.recorded, 'ok'); }
-            // A refund prepared a moment ago (another tab, an earlier try) may still be sent: never a second one.
-            if (answer && answer.status === 'open') { sign.disabled = false; return say(answer.message, 'bad'); }
-            if (!answer || !answer.url || answer.url.indexOf(origin + '/#/refund/') !== 0) throw new Error(fail(answer));
-            open.href = answer.url;
-            open.hidden = false;
-            sign.hidden = true;
-            say(text.ready);
-        }).catch(function (e) {
-            sign.disabled = false;
-            say(e && e.message ? e.message : text.failed, 'bad');
-        });
+        }).then(prepared).catch(failed);
     });
 
     // P2Flux's refund page, in a window of its own: it reports the refund transaction as soon as it is sent.

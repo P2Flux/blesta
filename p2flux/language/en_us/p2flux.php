@@ -23,7 +23,7 @@ $lang['P2flux.callback_base'] = 'Public callback base URL (optional)';
 $lang['P2flux.callback_base_note'] = 'Only if Blesta is behind a proxy or tunnel: the public https address that ends in /callback/gw. Leave empty otherwise.';
 $lang['P2flux.callback_url'] = 'Callback address (P2Flux sends confirmations here; it must be reachable over https)';
 $lang['P2flux.test_mode'] = 'Test mode: payments use Base Sepolia and Tron Nile and move no real money.';
-$lang['P2flux.refunds'] = 'Refunds are sent from your own wallet on the P2Flux refund page; Blesta cannot send them for you. USDT paid on Tron: Refund in Blesta gives a link to a refund page where your Tron wallet (TronLink) signs, then sends the full amount back; Blesta marks the payment refunded once P2Flux confirms the refund on chain. Charges collected by a subscription are refunded by hand to an address the client gives you.';
+$lang['P2flux.refunds'] = 'Refunds are sent from your own wallet on the P2Flux refund page; Blesta cannot send them for you. USDT paid on Tron: Refund in Blesta gives a link to a refund page where your Tron wallet (TronLink) signs, then sends the full amount back; Blesta marks the payment refunded once P2Flux confirms the refund on chain. A duplicate payment (paid twice) is reported in the gateway log with its own refund page; it is never a Blesta payment. Charges collected by a subscription are refunded by hand to an address the client gives you.';
 
 $lang['P2flux.!error.recipient.valid'] = 'Enter the Base wallet address that receives USDC (0x followed by 40 characters).';
 $lang['P2flux.!error.tron_recipient.valid'] = 'Enter the Tron wallet address that receives USDT (T followed by 33 characters). Check it: this address fails the Tron checksum.';
@@ -63,6 +63,16 @@ $lang['P2flux.refund.mismatch'] = 'P2Flux could not match this transaction to a 
 $lang['P2flux.refund.signature'] = 'P2Flux did not accept the signature. Nothing was sent. Sign again with the Tron wallet that received the payment.';
 $lang['P2flux.refund.expired'] = 'This refund link has expired or is not valid. Use Refund on the transaction in Blesta again.';
 $lang['P2flux.refund.open_already'] = 'A refund of this payment was prepared at %1$s and may still be sent. Finish it in its window, or paste its transaction id below. A new refund can be prepared after %2$s.';
+$lang['P2flux.refund.in_progress'] = 'P2Flux already has an open refund of %1$s %2$s for this payment (%3$s). Nothing new was prepared and nothing was sent: never send another. Once that refund is sent, paste its transaction id below.';
+$lang['P2flux.refund.in_progress_reserved'] = 'a refund page is sending it';
+$lang['P2flux.refund.in_progress_until'] = 'open until %1$s';
+$lang['P2flux.refund.in_progress_tx'] = 'its transfer %1$s was already seen';
+$lang['P2flux.refund.dup_title'] = 'Refund a duplicate payment';
+$lang['P2flux.refund.dup_amount'] = 'Refund: %1$s %2$s, the duplicate payment in full, back to the wallet that paid. The invoice stays paid by its first payment.';
+$lang['P2flux.refund.wallet_base'] = 'Sent from your Base wallet:';
+$lang['P2flux.refund.steps_base'] = 'P2Flux prepares the refund, and its refund page sends the USDC from your Base wallet (connect it there).';
+$lang['P2flux.refund.prepare'] = 'Prepare the refund';
+$lang['P2flux.refund.dup_recorded'] = 'Refund confirmed and recorded on this duplicate (Logs, Gateway). Nothing changes in Blesta: the duplicate was never a Blesta payment.';
 $lang['P2flux.refund.still_pending'] = 'The refund is still not confirmed. Check again later with the same transaction id; do not send it again.';
 $lang['P2flux.refund.failed'] = 'P2Flux could not do this right now. Nothing was sent; try again in a minute.';
 

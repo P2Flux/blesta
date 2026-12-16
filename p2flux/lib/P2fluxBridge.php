@@ -251,16 +251,32 @@ final class P2fluxBridge
         return is_array($payload) ? $payload : null;
     }
 
+    /** Micro-units as a decimal with at least 2 places, exactly: 13000000 -> "13.00", 12860100 -> "12.8601". */
+    public static function fromUnits(int $units): string
+    {
+        $fraction = rtrim(str_pad((string) ($units % 1000000), 6, '0', STR_PAD_LEFT), '0');
+
+        return intdiv($units, 1000000) . '.' . str_pad($fraction, 2, '0');
+    }
+
     /** A Base payment that also takes USDT on Tron (its intent names a Tron wallet, `tr`). */
     public static function dualToken($token): bool
     {
         return is_string($token) && str_starts_with($token, 'p2f1.') && is_string(self::payload($token)['tr'] ?? null);
     }
 
-    /** The Tron wallet a Tron payment (`p2t2` intent) pays, as base58; null when the intent does not say. */
+    /**
+     * The Tron wallet a payment's USDT goes to, as base58: a Tron payment's (`p2t2` intent) recipient, or the Tron wallet
+     * (`tr`) of a Base payment that also takes USDT. Null when the intent does not say.
+     */
     public static function intentRecipient($intent): ?string
     {
-        $hex = is_string($intent) && str_starts_with($intent, 'p2t') ? (self::payload($intent)['recipient'] ?? null) : null;
+        $payload = is_string($intent) ? self::payload($intent) : null;
+        $hex = match (true) {
+            is_string($intent) && str_starts_with($intent, 'p2t') => $payload['recipient'] ?? null,
+            self::dualToken($intent) => $payload['tr'] ?? null,
+            default => null,
+        };
         if (!is_string($hex) || preg_match('/^0x[0-9a-fA-F]{40}$/D', $hex) !== 1) {
             return null;
         }

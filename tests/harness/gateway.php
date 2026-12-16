@@ -7,6 +7,7 @@ require (getenv('HARNESS_GATEWAY_DIR') ?: __DIR__ . '/../../p2flux') . '/p2flux.
 final class HarnessRedirect extends Exception {}
 final class HarnessPage extends Exception {}
 final class HarnessJson extends Exception {}
+final class HarnessOutput extends Exception {}
 
 final class HarnessGateway extends P2flux
 {
@@ -20,21 +21,27 @@ final class HarnessGateway extends P2flux
         throw new HarnessPage($key);
     }
 
+    protected function output($html)
+    {
+        throw new HarnessOutput(json_encode($html));
+    }
+
     protected function json(array $answer): void
     {
         throw new HarnessJson(json_encode($answer));
     }
 
     /** With $GLOBALS['harness_api'] set (a callable path, payload -> [status, body]), a scripted P2Flux API. */
-    protected function client(string $env): P2FluxBlesta\Vendor\P2Flux\P2FluxClient
+    protected function client(string $env, array $options = []): P2FluxBlesta\Vendor\P2Flux\P2FluxClient
     {
         if (!isset($GLOBALS['harness_api'])) {
-            return parent::client($env);
+            return parent::client($env, $options);
         }
 
-        return new P2FluxBlesta\Vendor\P2Flux\P2FluxClient(['apiUrl' => 'https://api-test.p2flux.com', 'transport' => static function ($url, $payload) {
-            return ($GLOBALS['harness_api'])((string) parse_url($url, PHP_URL_PATH), $payload);
-        }]);
+        // The released 1.1.0 copy (tests/upgrade.php) has client(string $env) only: its calls never pass options.
+        return new P2FluxBlesta\Vendor\P2Flux\P2FluxClient(['apiUrl' => 'https://api-test.p2flux.com', 'transport' => static function ($url, $payload, $timeout = 0, array $headers = []) {
+            return ($GLOBALS['harness_api'])((string) parse_url($url, PHP_URL_PATH), $payload, $headers);
+        }] + $options);
     }
 }
 

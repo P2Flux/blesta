@@ -4,8 +4,14 @@
  * kept in $GLOBALS['api']['calls'] as [path, payload]; answers follow the shapes of core e209537 (Base API, and
  * the Tron API under /tron) as far as the gateway and the SDK read them.
  *
- * Tests steer it through $GLOBALS['api']: 'verdict' (the next verify answer), 'subscribers' (link id => list),
- * 'refund_error' (a code the refund prepare answers with), 'keys' (webhook signing keys).
+ * Tests steer it through $GLOBALS['api']: 'verdict' (the next verify answer), 'order_status' (a Tron payment not
+ * found: where it stands), 'subscribers' (link id => list), 'refund_error' (a code the refund prepare answers with),
+ * 'refund_verdict' (the refund verify answer: [http status, body]), 'no_watch' (payments created without a webhook,
+ * as when P2Flux's watch capacity is full), 'keys' (webhook signing keys). Headers sent are
+ * kept in $GLOBALS['api']['headers'] (path => list).
+ *
+ * As e209537: a Tron push refund (`p2t2` intent) is prepared only with a merchant token for the receiving wallet
+ * (`p2flux-merchant-token`, from /tron/v1/merchant-token), else EXCHANGE_NOT_SELLER / MERCHANT_TOKEN_REQUIRED.
  */
 const NILE = 3448148188;
 const BASE_SEPOLIA = 84532;
@@ -25,7 +31,8 @@ function token(string $prefix, array $payload): string
 function api_reset(): void
 {
     // `n` survives a reset: references and link ids stay unique within a run.
-    $GLOBALS['api'] = ['calls' => [], 'n' => $GLOBALS['api']['n'] ?? 0, 'subscribers' => [], 'verdict' => null, 'refund_error' => null, 'keys' => []];
+    $GLOBALS['api'] = ['calls' => [], 'headers' => [], 'n' => $GLOBALS['api']['n'] ?? 0, 'subscribers' => [], 'verdict' => null, 'order_status' => 'none',
+        'refund_error' => null, 'refund_verdict' => null, 'keys' => []];
 }
 
 /** The calls to $path, oldest first (payloads). */
@@ -35,9 +42,13 @@ function api_calls(string $path): array
 }
 
 api_reset();
-$GLOBALS['harness_api'] = static function (string $path, array $payload) {
+/** The merchant token the scripted Tron API issues for TRON_WALLET (one per run). */
+const MERCHANT_TOKEN = 'p2tmt1.k1.e30.mac';
+
+$GLOBALS['harness_api'] = static function (string $path, array $payload, array $headers = []) {
     $api = &$GLOBALS['api'];
     $api['calls'][] = [$path, $payload];
+    $api['headers'][$path][] = $headers;
     $tron = str_starts_with($path, '/tron/');
     $route = $tron ? substr($path, 5) : $path;
     switch ($route) {
@@ -48,9 +59,18 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload) {
             $reference = hexof("ref$n", 32);
 
             return [200, ['intent' => token($tron ? 'p2t2' : 'p2f1', ['reference' => $reference]), 'reference' => $reference, 'amount' => $payload['amount'],
-                'expires_at' => time() + 3600, 'notify_url' => $payload['notify_url'] ?? null, 'pay' => []] + ($tron ? ['network' => 'tron'] : [])];
+                'expires_at' => time() + 3600, 'notify_url' => empty($api['no_watch']) ? ($payload['notify_url'] ?? null) : null, 'pay' => []] + ($tron ? ['network' => 'tron'] : [])];
         case '/v1/payments/verify':
-            return is_array($api['verdict']) ? [200, $api['verdict']] : [404, ['error' => 'PAYMENT_NOT_FOUND']];
+            if (is_array($api['verdict'])) {
+                return [200, $api['verdict']];
+            }
+
+            // The Tron API answers "not paid" with 200 and where the order stands; the Base API with a 404.
+            return $tron ? [200, ['valid' => false, 'code' => 'PAYMENT_NOT_FOUND', 'status' => $api['order_status']]] : [404, ['error' => 'PAYMENT_NOT_FOUND']];
+        case '/v1/merchant-token':
+            return ($payload['wallet'] ?? '') === TRON_WALLET && preg_match('/^0x[0-9a-f]{130}$/', (string) ($payload['signature'] ?? '')) === 1
+                ? [200, ['merchant_token' => MERCHANT_TOKEN, 'expires_at' => time() + 30 * 86400]]
+                : [401, ['error' => 'INVALID_SIGNATURE']];
         case '/v1/links':
             $n = ++$api['n'];
             $id = hexof("link$n", 16);
@@ -66,7 +86,13 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload) {
         case '/v1/links/stop':
             return [200, ['subscription_id' => $payload['subscription_id'], 'state' => 'stopped']];
         case '/v1/refunds/prepare':
+            if ($tron && str_starts_with((string) ($payload['intent'] ?? ''), 'p2t2.') && ($headers['p2flux-merchant-token'] ?? '') !== MERCHANT_TOKEN) {
+                return [403, ['error' => 'EXCHANGE_NOT_SELLER', 'action' => 'INVALID_REQUEST', 'reason' => 'MERCHANT_TOKEN_REQUIRED']];
+            }
+
             return $api['refund_error'] ? [400, ['error' => $api['refund_error']]] : [200, ['refund_token' => 'p2trefund1.k1.e30.mac', 'refund_amount' => '1']];
+        case '/v1/refunds/verify':
+            return $api['refund_verdict'] ?? [409, ['network' => 'tron', 'status' => 'CONFIRMING', 'state' => 'confirming', 'refund_tx_id' => $payload['refund_tx_id'] ?? '']];
     }
 
     return [404, ['error' => 'NOT_FOUND']];

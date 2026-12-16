@@ -30,7 +30,14 @@ function outcome(callable $f): string
         return 'page:' . $e->getMessage();
     } catch (HarnessJson $e) {
         return 'json:' . $e->getMessage();
+    } catch (HarnessOutput $e) {
+        return 'output:' . $e->getMessage();
     }
+}
+/** Does any gateway log entry of $g contain $needle (failures only with $failed)? */
+function logged(object $g, string $needle, bool $failed = false): bool
+{
+    return (bool) array_filter($g->logs, static fn ($l) => (!$failed || $l[1] === false) && str_contains((string) $l[2], $needle));
 }
 function rows(): array
 {
@@ -144,12 +151,14 @@ check('...to the Tron wallet, with the invoice number and the webhook, no Base-o
 check('...and nothing went to the Base API', api_calls('/v1/payments') === []);
 $state = ['a' => 'state', 's' => 'pay', 't' => $pay['t']];
 check('the pay page asks: not recorded yet', outcome(fn () => harness_gateway($tronOnly)->validate($state, [])) === 'json:{"done":false}');
+check('...and the Tron API was asked for the payment itself (no transaction id: its recovery)', count(api_calls('/tron/v1/payments/verify')) === 1
+    && api_calls('/tron/v1/payments/verify')[0] === ['intent' => $tpay->intent]);
 check('a forged state token is refused the same way', outcome(fn () => harness_gateway($tronOnly)->validate(['t' => $pay['t'] . 'x'] + $state, [])) === 'json:{"done":false}');
 $txid = substr(hexof('tron-tx-1', 32), 2);
 $GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'reference' => $tpay->reference, 'tx_id' => $txid, 'amount' => '10.00', 'paid' => '10.000123'];
 $event = ['id' => '0xe1', 'type' => 'payment.paid', 'data' => ['network' => 'tron', 'intent' => $tpay->intent, 'reference' => $tpay->reference, 'tx_id' => $txid, 'amount' => '10.00']];
 $paid = hook($tronOnly, $tpay->id, $event);
-check('the Tron webhook is verified with the Tron API', count(api_calls('/tron/v1/payments/verify')) === 1 && (api_calls('/tron/v1/payments/verify')[0]['tx_id'] ?? '') === $txid);
+check('the Tron webhook is verified with the Tron API', count(api_calls('/tron/v1/payments/verify')) === 2 && (api_calls('/tron/v1/payments/verify')[1]['tx_id'] ?? '') === $txid);
 check('...and recorded: the invoice paid, the Tron transaction as Tronscan shows it, reference tron:',
     is_array($paid) && $paid['transaction_id'] === $txid && $paid['reference_id'] === 'tron:' . $tpay->reference && ($paid['invoices'][0]['id'] ?? '') === '201' && $paid['amount'] === '10.00');
 check('the pay page now hears it is recorded', outcome(fn () => harness_gateway($tronOnly)->validate($state, [])) === 'json:{"done":true}');
@@ -221,11 +230,12 @@ check('the Tron button makes a Tron subscription link to the Tron wallet', ($lin
 check('...its checkout is the link, tagged with the record', $started === 'redirect:https://pay-test.p2flux.com/#/link/' . rawurlencode($srow->link) . '~0x' . $srow->id);
 check('...and the record is a Tron one by its tokens', P2fluxBridge::tronToken($srow->link) && P2fluxBridge::tronToken($srow->manage) && $srow->service_ids === '[77]');
 $tag = '0x' . $srow->id;
+const PAYER = 'TJCnKsPa7y5okkXvQAidZBzqx3QyQ6sxMW';
 $owner = hexof('tron-owner', 32);
 /** A Tron subscription event (data as core e209537 sends it) with the link's status set to match. */
 $tronCharge = static function (string $sub, int $period, string $type = 'subscription.charged', array $extra = []) use ($srow, $tag): array {
-    $GLOBALS['api']['subscribers'][$srow->link_id][$sub] = ['subscription_id' => $sub, 'payer' => TRON_WALLET, 'state' => 'active', 'last_period' => $period,
-        'tag' => $tag, 'last_tx' => substr(hexof("ttx-$sub-$period", 32), 2), 'paid_count' => $period + 1] + $extra;
+    $GLOBALS['api']['subscribers'][$srow->link_id][$sub] = $extra + ['subscription_id' => $sub, 'payer' => PAYER, 'state' => 'active', 'last_period' => $period,
+        'tag' => $tag, 'last_tx' => substr(hexof("ttx-$sub-$period", 32), 2), 'paid_count' => $period + 1];
 
     return ['id' => "0xs$period$type", 'type' => $type, 'data' => ['network' => 'tron', 'link_id' => $srow->link_id, 'subscription_id' => $sub, 'period_index' => $period] + ($type === 'subscription.held' ? ['reason' => 'NETWORK_FEE_HIGH'] : [])];
 };
@@ -249,7 +259,8 @@ $GLOBALS['api']['subscribers'][$srow->link_id][$owner]['last_tx'] = null;
 $learned = hook($both, $srow->id, ['id' => '0xl', 'type' => 'subscription.charged', 'data' => ['network' => 'tron', 'link_id' => $srow->link_id, 'subscription_id' => $owner, 'period_index' => 2]]);
 check('a renewal without a transaction is still credited once', is_array($learned) && $learned['transaction_id'] === $owner . ':2' && $learned['reference_id'] === 'tron:' . $owner . ':2');
 $stranger = hexof('tron-stranger', 32);
-check('a stranger on the same link is not credited', hook($both, $srow->id, $tronCharge($stranger, 0)) === null);
+// Another wallet, even with this record's tag (the client shared the checkout address): not a replacement.
+check('a stranger on the same link is not credited', hook($both, $srow->id, $tronCharge($stranger, 0, 'subscription.charged', ['payer' => 'TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj'])) === null);
 check('...and is stopped on Tron', in_array($stranger, array_column(api_calls('/tron/v1/links/stop'), 'subscription_id'), true) && api_calls('/v1/links/stop') === []);
 putenv('HARNESS_MODELS={"Services":{"77":{"status":"canceled"}}}');
 $after = hook($both, $srow->id, $tronCharge($owner, 3));
@@ -268,17 +279,25 @@ api_reset();
 $g = harness_gateway($both);
 $g->refund($tpay->reference, '0x' . $txid, 10.0);
 check('Base transaction: unsupported, as before, no API call', $g->Input->errors() === ['gateway' => ['unsupported' => 'unsupported']] && $GLOBALS['api']['calls'] === []);
-$g = harness_gateway($both);
-$result = $g->refund('tron:' . $tpay->reference, $txid, 4.0);
-$prep = api_calls('/tron/v1/refunds/prepare')[0] ?? [];
-check('Tron payment: the Tron API prepares it (intent, tx id, amount in units)', ($prep['intent'] ?? '') === $tpay->intent && ($prep['tx_id'] ?? '') === $txid && ($prep['amount'] ?? '') === '4000000');
-check('...the admin is sent to the refund page, and Blesta records no refund', $result === null && str_contains(json_encode($g->Input->errors()), 'P2flux.!error.refund.tron_page')
-    && str_contains(json_encode($g->Input->errors(), JSON_UNESCAPED_SLASHES), 'https://pay-test.p2flux.com/#/refund/p2trefund1.k1.e30.mac'));
-$GLOBALS['api']['refund_error'] = 'REFUND_RECORDED_ELSEWHERE';
-$g = harness_gateway($both);
-$g->refund('tron:' . $tpay->reference, $txid, 10.0);
-check('...a refusal is named, nothing recorded', str_contains(json_encode($g->Input->errors()), 'P2flux.!error.refund.failed') && str_contains(json_encode($g->Input->errors()), 'REFUND_RECORDED_ELSEWHERE'));
+$e = null;
+try {
+    invoke(harness_gateway($both), 'client', 'test')->prepareRefund(['intent' => $tpay->intent, 'tx_id' => $txid], '10000000');
+} catch (P2FluxBlesta\Vendor\P2Flux\P2FluxException $e) {
+}
+check('the scripted Tron API refuses a push refund without a merchant token, as e209537 does', $e && $e->status === 'EXCHANGE_NOT_SELLER' && ($e->raw['reason'] ?? '') === 'MERCHANT_TOKEN_REQUIRED');
 api_reset();
+$g = harness_gateway($both);
+$result = $g->refund('tron:' . $tpay->reference, $txid, 10.0);
+$message = json_encode($g->Input->errors(), JSON_UNESCAPED_SLASHES);
+preg_match('#https://billing\.example\.com/callback/gw/1/p2flux/\?a=refund&t=([^\]\s"]+)#', $message, $m);
+$rt = urldecode($m[1] ?? '');
+check('Tron payment: Refund records nothing and asks P2Flux nothing (a merchant token is needed)', $result === null && $GLOBALS['api']['calls'] === []
+    && str_contains($message, 'P2flux.!error.refund.tron_page'));
+check('...it names the gateway\'s refund page for this payment, for an hour', ($d = P2fluxBridge::open('p2flux|harness-system-key', $rt)) !== null
+    && $d['rf'] === $tpay->id && $d['x'] > time() + 3500 && $d['x'] <= time() + 3600);
+$g = harness_gateway($both);
+$g->refund('tron:' . $tpay->reference, $txid, 4.0);
+check('part of the payment: by hand (Blesta marks the whole transaction refunded), no call', str_contains(json_encode($g->Input->errors()), 'refund.full_only') && $GLOBALS['api']['calls'] === []);
 $g = harness_gateway($both);
 $g->refund('tron:' . $dual->reference, substr($tronLeg, 2), 10.0);
 check('both-networks payment paid on Tron: by hand (the API cannot yet), no call', str_contains(json_encode($g->Input->errors()), 'P2flux.!error.refund.tron_manual') && $GLOBALS['api']['calls'] === []);
@@ -288,6 +307,280 @@ check('Tron subscription charge: by hand, no call', str_contains(json_encode($g-
 $g = harness_gateway($both);
 $g->refund('tron:' . $tpay->reference, substr(hexof('x', 32), 2), 10.0);
 check('a transaction that is not the recorded one: by hand, no call', str_contains(json_encode($g->Input->errors()), 'tron_manual') && $GLOBALS['api']['calls'] === []);
+
+$rp = static fn (array $post) => outcome(fn () => harness_gateway($both)->validate(['a' => 'refund'], $post + ['t' => $rt]));
+$page = outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $rt], []));
+$vars = json_decode(substr($page, strlen('output:')), true) ?: [];
+check('the refund page: amount, payment, the Tron wallet, not refunded', str_starts_with($page, 'output:') && $vars['amount'] === '10.00' && $vars['tx'] === $txid
+    && $vars['wallet'] === TRON_WALLET && $vars['refunded'] === false && $vars['origin'] === 'https://pay-test.p2flux.com');
+$late = P2fluxBridge::sign('p2flux|harness-system-key', ['rf' => $tpay->id, 'co' => 1, 'x' => time() - 1]);
+check('an expired or forged link: no page, no call', outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $late], [])) === 'page:P2flux.refund.expired'
+    && $rp(['do' => 'sign', 't' => $rt . 'x']) === 'json:{"error":"expired"}' && $GLOBALS['api']['calls'] === []);
+$other = P2fluxBridge::sign('p2flux|harness-system-key', ['rf' => $dual->id, 'co' => 1, 'x' => time() + 600]);
+check('a link for a payment the Tron API cannot refund (both-networks): refused', $rp(['do' => 'sign', 't' => $other]) === 'json:{"error":"expired"}');
+check('the token rides in the POST body only (a link with it in the query does nothing)', outcome(fn () => harness_gateway($both)->validate(['a' => 'refund', 't' => $rt], ['do' => 'sign'])) === 'json:{"error":"expired"}');
+$_SERVER['HTTP_ORIGIN'] = 'https://evil.example';
+check('a POST from another origin is refused', $rp(['do' => 'sign']) === 'json:{"error":"forbidden"}');
+$_SERVER['HTTP_ORIGIN'] = 'https://billing.example.com';
+$sign = json_decode(substr($rp(['do' => 'sign']), 5), true);
+check('sign: the Tron merchant-token message for the store\'s Tron wallet (Nile, the Tron API\'s origin)', ($sign['wallet'] ?? '') === TRON_WALLET
+    && ($sign['message'] ?? '') === P2FluxBlesta\Vendor\P2Flux\P2FluxClient::tronMerchantTokenMessage(NILE, TRON_WALLET, $sign['issued_at'], 'https://api-test.p2flux.com')
+    && $GLOBALS['api']['calls'] === []);
+unset($_SERVER['HTTP_ORIGIN']);
+$sig = '0x' . str_repeat('ab', 65);
+check('prepare: another wallet, an old or a malformed signature is refused before any call',
+    $rp(['do' => 'prepare', 'wallet' => 'TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj', 'issued_at' => time(), 'signature' => $sig]) === 'json:{"error":"signature"}'
+    && $rp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time() - 300, 'signature' => $sig]) === 'json:{"error":"signature"}'
+    && $rp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => '0x12']) === 'json:{"error":"signature"}' && $GLOBALS['api']['calls'] === []);
+check('prepare: a signature P2Flux does not accept says so, nothing prepared',
+    $rp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => '0x' . str_repeat('AB', 65)]) === 'json:{"error":"api","code":"INVALID_SIGNATURE"}'
+    && api_calls('/tron/v1/refunds/prepare') === []);
+api_reset();
+$g = harness_gateway($both);
+$prepared = outcome(fn () => $g->validate(['a' => 'refund'], ['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => $sig, 't' => $rt]));
+$prep = api_calls('/tron/v1/refunds/prepare')[0] ?? [];
+check('prepare: the signature becomes a merchant token, sent with this one prepare (intent, tx id, the full amount)',
+    count(api_calls('/tron/v1/merchant-token')) === 1 && ($prep['intent'] ?? '') === $tpay->intent && ($prep['tx_id'] ?? '') === $txid && ($prep['amount'] ?? '') === '10000000'
+    && ($GLOBALS['api']['headers']['/tron/v1/refunds/prepare'][0]['p2flux-merchant-token'] ?? '') === MERCHANT_TOKEN);
+check('...the answer is P2Flux\'s refund page; nothing recorded; the token is in no log', $prepared === 'json:' . json_encode(['url' => 'https://pay-test.p2flux.com/#/refund/p2trefund1.k1.e30.mac'])
+    && row($tpay->id)->state === 'paid' && !str_contains(json_encode($g->logs), MERCHANT_TOKEN));
+check('...the token went to the Tron API only for that call', ($GLOBALS['api']['headers']['/tron/v1/merchant-token'][0]['p2flux-merchant-token'] ?? null) === null);
+$rtx = substr(hexof('refund-tx', 32), 2);
+api_reset();
+check('verify: still confirming (Tron CONFIRMING) -> wait, nothing recorded', $rp(['do' => 'verify', 'tx' => '0x' . $rtx]) === 'json:{"status":"confirming"}' && row($tpay->id)->state === 'paid');
+$v = api_calls('/tron/v1/refunds/verify')[0] ?? [];
+check('...asked with the payment, the full amount and the refund transaction (bare)', ($v['intent'] ?? '') === $tpay->intent && ($v['tx_id'] ?? '') === $txid
+    && ($v['refund_amount'] ?? '') === '10000000' && ($v['refund_tx_id'] ?? '') === $rtx);
+$GLOBALS['api']['refund_verdict'] = [409, ['error' => 'REFUND_TRANSACTION_MISMATCH']];
+$g = harness_gateway($both);
+check('verify: another transfer -> not recorded, logged', outcome(fn () => $g->validate(['a' => 'refund'], ['do' => 'verify', 'tx' => $rtx, 't' => $rt])) === 'json:{"status":"mismatch","code":"REFUND_TRANSACTION_MISMATCH"}'
+    && row($tpay->id)->state === 'paid' && $g->logs !== [] && $g->logs[0][1] === false);
+$GLOBALS['api']['refund_verdict'] = [200, ['network' => 'tron', 'status' => 'PENDING']];
+check('verify: any answer but REFUNDED records nothing', $rp(['do' => 'verify', 'tx' => $rtx]) === 'json:{"status":"mismatch","code":"PENDING"}' && row($tpay->id)->state === 'paid');
+$GLOBALS['api']['refund_verdict'] = [200, ['network' => 'tron', 'status' => 'REFUNDED', 'state' => 'refunded', 'refund_tx_id' => $rtx]];
+$done = outcome(fn () => harness_gateway($both)->validate(['a' => 'refund'], ['do' => 'verify', 'tx' => $rtx, 't' => $rt]));
+$r = json_decode(substr($done, strlen('returned:')), true);
+check('verify: REFUNDED -> Blesta marks the payment\'s own transaction refunded (no invoice re-applied)', ($r['status'] ?? '') === 'refunded' && $r['transaction_id'] === $txid
+    && $r['reference_id'] === 'tron:' . $tpay->reference && $r['amount'] === '10.00' && $r['invoices'] === null && $r['client_id'] === 7 && row($tpay->id)->state === 'refunded');
+api_reset();
+check('...once: the same refund again (another tab) records nothing and asks nothing', $rp(['do' => 'verify', 'tx' => $rtx]) === 'json:{"status":"refunded"}' && $GLOBALS['api']['calls'] === []);
+check('...nor can a second refund be prepared', $rp(['do' => 'prepare', 'wallet' => TRON_WALLET, 'issued_at' => time(), 'signature' => $sig]) === 'json:{"status":"refunded"}' && $GLOBALS['api']['calls'] === []);
+$g = harness_gateway($both);
+$g->refund('tron:' . $tpay->reference, $txid, 10.0);
+check('...and Refund in Blesta says it is refunded already', str_contains(json_encode($g->Input->errors()), 'refund.done'));
+HarnessRecord::instance()->where('id', '=', $tpay->id)->update('p2flux_records', ['state' => 'paid']);
+$GLOBALS['api']['refund_verdict'] = [200, ['network' => 'tron', 'status' => 'REFUNDED']];
+$a = harness_gateway($both);
+$first = outcome(fn () => $a->validate(['a' => 'refund'], ['do' => 'verify', 'tx' => $rtx, 't' => $rt]));
+$second = outcome(fn () => harness_gateway($both)->validate(['a' => 'refund'], ['do' => 'verify', 'tx' => $rtx, 't' => $rt]));
+check('two verifies of one refund: one refunded transaction', str_starts_with($first, 'returned:') && $second === 'json:{"status":"refunded"}');
+$stale = row($tpay->id);
+$stale->state = 'paid'; // read before a parallel request marked it refunded
+check('...even when both read the payment before either marked it (the mark is atomic)',
+    outcome(fn () => invoke(harness_gateway($both), 'refundVerify', $stale, $rtx, '10000000')) === 'json:{"status":"refunded"}');
+$g = harness_gateway($both);
+check('a webhook for a refunded payment changes nothing', outcome(fn () => $g->validate(['a' => 'hook', 'k' => $tpay->id], [])) === 'returned:null' && row($tpay->id)->state === 'refunded');
+
+echo "Tron payment without a webhook, and lost webhooks\n";
+$memo = sys_get_temp_dir() . '/' . P2flux::RECOVER_MEMO . md5('harness-system-key|1');
+api_reset();
+$GLOBALS['api']['no_watch'] = true;
+$nview = harness_gateway($tronOnly)->buildProcess(['client_id' => 7], 11.0, [['id' => 201, 'amount' => 11.0]], ['description' => 'Invoice #201']);
+$before = count(rows());
+$g = harness_gateway($tronOnly);
+check('Tron only, P2Flux cannot watch the payment: the checkout is not opened (try later)', outcome(fn () => $g->validate(query($nview['pay_url']), [])) === 'page:P2flux.!error.start.unavailable'
+    && count(rows()) === $before && str_contains(json_encode($g->logs), 'no webhook for this Tron payment'));
+$nb = harness_gateway($both)->buildProcess(['client_id' => 7], 11.0, [['id' => 201, 'amount' => 11.0]], ['description' => 'Invoice #201']);
+check('...a Base payment (both networks) still opens, as in 1.1.0 (the browser reports it)', str_starts_with(outcome(fn () => harness_gateway($both)->validate(query($nb['pay_url']), [])), 'redirect:'));
+api_reset();
+$lview = harness_gateway($tronOnly)->buildProcess(['client_id' => 7], 14.0, [['id' => 201, 'amount' => 14.0]], ['description' => 'Invoice #201']);
+$lpay = query($lview['pay_url']);
+outcome(fn () => harness_gateway($tronOnly)->validate($lpay, []));
+$lrow = newest('pay');
+$lstate = ['a' => 'state', 's' => 'pay', 't' => $lpay['t']];
+@unlink($memo);
+api_reset();
+check('the pay page asks: the Tron API is asked once', outcome(fn () => harness_gateway($tronOnly)->validate($lstate, [])) === 'json:{"done":false}'
+    && count(api_calls('/tron/v1/payments/verify')) === 1);
+check('...and not again within 30 s, however often the page asks', outcome(fn () => harness_gateway($tronOnly)->validate($lstate, [])) === 'json:{"done":false}'
+    && count(api_calls('/tron/v1/payments/verify')) === 1);
+HarnessRecord::instance()->where('id', '=', $lrow->id)->update('p2flux_records', ['state' => 'asked:' . (time() - 31)]);
+$GLOBALS['api']['order_status'] = 'late';
+$g = harness_gateway($tronOnly);
+check('paid after the window (late): nothing recorded', outcome(fn () => $g->validate($lstate, [])) === 'json:{"done":false}' && empty(row($lrow->id)->tx_hash));
+check('...but logged for the merchant, as a failure, with what to do', (bool) array_filter($g->logs, static fn ($l) => $l[1] === false && str_contains((string) $l[2], '"notice":"payment.late"')
+    && str_contains((string) $l[2], 'accept it in P2Flux')));
+HarnessRecord::instance()->where('id', '=', $lrow->id)->update('p2flux_records', ['state' => 'asked:' . (time() - 31)]);
+$ltx = substr(hexof('lost-webhook', 32), 2);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'reference' => $lrow->reference, 'tx_id' => $ltx, 'amount' => '14.00'];
+$got = outcome(fn () => harness_gateway($tronOnly)->validate($lstate, []));
+$r = json_decode(substr($got, 9), true);
+check('the webhook never came: the pay page\'s ask records the payment (verified by the API)', ($r['transaction_id'] ?? '') === $ltx && $r['reference_id'] === 'tron:' . $lrow->reference
+    && ($r['invoices'][0]['id'] ?? '') === '201' && row($lrow->id)->tx_hash === $ltx);
+api_reset();
+check('...the page\'s next ask hears "done", no API call', outcome(fn () => harness_gateway($tronOnly)->validate($lstate, [])) === 'json:{"done":true}' && $GLOBALS['api']['calls'] === []);
+$old = P2fluxBridge::sign('p2flux|harness-system-key', ['x' => time() - 3601] + P2fluxBridge::open('p2flux|harness-system-key', $lpay['t']));
+check('a pay page token over a day old cannot ask any more', outcome(fn () => harness_gateway($tronOnly)->validate(['t' => $old] + $lstate, [])) === 'json:{"done":false}');
+
+// The recovery pass: the client closed the page, the webhook never came.
+api_reset();
+$rows3 = [];
+foreach ([15.0, 16.0, 17.0, 18.0] as $amt) {
+    $v = harness_gateway($tronOnly)->buildProcess(['client_id' => 7], $amt, [['id' => 201, 'amount' => $amt]], ['description' => 'Invoice #201']);
+    outcome(fn () => harness_gateway($tronOnly)->validate(query($v['pay_url']), []));
+    $rows3[] = newest('pay');
+}
+foreach ($rows3 as $x) {
+    HarnessRecord::instance()->where('id', '=', $x->id)->update('p2flux_records', ['created' => time() - 7200]);
+}
+@unlink($memo);
+api_reset();
+$base1 = newest('pay');
+$g = harness_gateway($tronOnly);
+check('a webhook with nothing to record runs the pass: at most three payments asked, nothing found', outcome(fn () => $g->validate(['a' => 'hook', 'k' => $rows3[0]->id], [])) === 'returned:null'
+    && count(api_calls('/tron/v1/payments/verify')) === 3);
+api_reset();
+@unlink($memo);
+check('...an asked payment is not asked again soon (a quarter of its age, at least 10 minutes)', outcome(fn () => harness_gateway($tronOnly)->validate(['a' => 'hook', 'k' => $rows3[0]->id], [])) === 'returned:null'
+    && count(api_calls('/tron/v1/payments/verify')) === 1 && api_calls('/tron/v1/payments/verify')[0]['intent'] === $rows3[3]->intent);
+api_reset();
+foreach ($rows3 as $x) {
+    HarnessRecord::instance()->where('id', '=', $x->id)->update('p2flux_records', ['state' => null]);
+}
+check('...and the pass runs at most once a minute', outcome(fn () => harness_gateway($tronOnly)->validate(['a' => 'hook', 'k' => $rows3[0]->id], [])) === 'returned:null' && $GLOBALS['api']['calls'] === []);
+foreach ($rows3 as $x) {
+    HarnessRecord::instance()->where('id', '=', $x->id)->update('p2flux_records', ['state' => 'asked:' . time()]);
+}
+HarnessRecord::instance()->where('id', '=', $rows3[1]->id)->update('p2flux_records', ['state' => 'asked:' . (time() - 1900)]);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'reference' => $rows3[1]->reference, 'tx_id' => substr(hexof('pass', 32), 2), 'amount' => '16.00',
+    'paid' => '16.50', 'extra_units' => '500000'];
+@unlink($memo);
+$g = harness_gateway($tronOnly);
+$got = outcome(fn () => $g->validate(['a' => 'hook', 'k' => $rows3[0]->id], []));
+check('...a payment found paid is recorded by the pass (one per request)', str_contains($got, '"transaction_id":"' . substr(hexof('pass', 32), 2) . '"') && str_contains($got, '"amount":"16.00"')
+    && !empty(row($rows3[1]->id)->tx_hash));
+check('...with more than was asked: the extra logged, not credited', logged($g, '"extra_units":"500000"', true) && str_contains($got, '"amount":"16.00"'));
+@unlink($memo);
+api_reset();
+foreach ($rows3 as $x) {
+    HarnessRecord::instance()->where('id', '=', $x->id)->update('p2flux_records', ['state' => null, 'expires' => time() - 3 * 86400]);
+}
+outcome(fn () => harness_gateway($tronOnly)->validate(['a' => 'hook', 'k' => $rows3[0]->id], []));
+check('...payments that expired over two days ago are left alone', $GLOBALS['api']['calls'] === []);
+@unlink($memo);
+
+echo "Tron events that pay no invoice (late, underpaid, possible, overpaid)\n";
+api_reset();
+$mview = harness_gateway($tronOnly)->buildProcess(['client_id' => 7], 19.0, [['id' => 201, 'amount' => 19.0]], ['description' => 'Invoice #201']);
+outcome(fn () => harness_gateway($tronOnly)->validate(query($mview['pay_url']), []));
+$mrow = newest('pay');
+$GLOBALS['api']['order_status'] = 'underpaid';
+$ev = static fn (string $type, array $data = []) => ['id' => '0x' . $type, 'type' => $type, 'data' => ['network' => 'tron', 'intent' => $mrow->intent, 'reference' => $mrow->reference] + $data];
+$g = harness_gateway($tronOnly);
+$res = invoke($g, 'confirmHook', row($mrow->id), json_encode($ev('payment.underpaid', ['paid' => '9.00', 'missing_units' => '10000000', 'tx_id' => 'ab'])));
+check('underpaid: confirmed with the Tron API, logged with what is missing, nothing recorded', $res === null && empty(row($mrow->id)->tx_hash)
+    && (bool) array_filter($g->logs, static fn ($l) => $l[1] === false && str_contains((string) $l[2], '"notice":"payment.underpaid"') && str_contains((string) $l[2], '"missing_units":"10000000"')));
+$GLOBALS['api']['order_status'] = 'none';
+$g = harness_gateway($tronOnly);
+invoke($g, 'confirmHook', row($mrow->id), json_encode($ev('payment.possible')));
+check('an event the API does not confirm is logged as not confirmed, with no advice', logged($g, '"confirmed":false', true) && !logged($g, 'accept it'));
+$otx = substr(hexof('overpaid', 32), 2);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'reference' => $mrow->reference, 'tx_id' => $otx, 'amount' => '19.00', 'paid' => '25.00', 'extra_units' => '6000000'];
+$g = harness_gateway($tronOnly);
+$res = invoke($g, 'confirmHook', row($mrow->id), json_encode($ev('payment.overpaid', ['extra_units' => '6000000', 'tx_id' => $otx])));
+check('overpaid before payment.paid arrived: the invoice is paid once, exactly', is_array($res) && $res['amount'] === '19.00' && $res['transaction_id'] === $otx && ($res['invoices'][0]['id'] ?? '') === '201');
+check('...and the extra is logged for the merchant (never credited)', logged($g, '"extra_units":"6000000"', true) && logged($g, '"notice":"payment.overpaid"', true));
+check('...payment.paid after it records nothing', hook($tronOnly, $mrow->id, $ev('payment.paid', ['tx_id' => $otx])) === null);
+$g = harness_gateway($tronOnly);
+check('...the overpaid event again (the invoice paid): logged again, nothing recorded', invoke($g, 'confirmHook', row($mrow->id), json_encode($ev('payment.overpaid', ['extra_units' => '6000000']))) === null
+    && logged($g, 'payment.overpaid', true));
+
+echo "coin change into a Tron payment\n";
+api_reset();
+$cview = harness_gateway($tronOnly)->buildProcess(['client_id' => 7], 21.0, [['id' => 201, 'amount' => 21.0]], ['description' => 'Invoice #201']);
+outcome(fn () => harness_gateway($tronOnly)->validate(query($cview['pay_url']), []));
+$crow = newest('pay');
+$ctx = substr(hexof('cc-tron', 32), 2);
+$GLOBALS['api']['verdict'] = ['valid' => true, 'network' => 'tron', 'coin_change' => true, 'reference' => $crow->reference, 'tx_id' => $ctx, 'amount' => '21.00'];
+$paid = hook($tronOnly, $crow->id, ['id' => '0xcc', 'type' => 'payment.paid', 'data' => ['network' => 'tron', 'intent' => $crow->intent, 'reference' => $crow->reference, 'tx_id' => $ctx]]);
+check('a coin change into a Tron payment (USDC in, USDT delivered on Tron) is a Tron transaction', is_array($paid) && $paid['transaction_id'] === $ctx && $paid['reference_id'] === 'tron:' . $crow->reference);
+
+echo "one automatic payment per service\n";
+api_reset();
+putenv('HARNESS_MODELS={"Invoices":{"201":{"id_code":"INV-201","line_items":[{"service_id":77}]},"202":{"id_code":"INV-202","line_items":[{"service_id":77}]},"203":{"id_code":"INV-203","line_items":[{"service_id":99}]}},"Services":{"77":{"status":"active"},"99":{"status":"active"}}}');
+HarnessRecord::instance()->where('id', '=', $srow->id)->update('p2flux_records', ['state' => 'active', 'subscription_id' => $owner]);
+$cv = harness_gateway($baseOnly)->buildProcess(['client_id' => 7], 10.0, [['id' => 202, 'amount' => 10.0]], ['description' => 'Invoice #202', 'recur' => $recur]);
+check('an active automatic payment (Tron) covers the service: no subscribe button, on Base either; Pay stays', array_column($cv['buttons'], 'subscribe') === [false]
+    && ($cv['subscribed'] ?? false) === true && !isset($cv['subscribe_url']));
+$cv = harness_gateway($both)->buildProcess(['client_id' => 7], 10.0, [['id' => 203, 'amount' => 10.0]], ['description' => 'Invoice #203', 'recur' => $recur]);
+check('another service: offered', count(array_filter(array_column($cv['buttons'], 'subscribe'))) === 2 && !isset($cv['subscribed']));
+$cv = harness_gateway($both)->buildProcess(['client_id' => 8], 10.0, [['id' => 202, 'amount' => 10.0]], ['description' => 'Invoice #202', 'recur' => $recur]);
+check('another client: offered', count(array_filter(array_column($cv['buttons'], 'subscribe'))) === 2);
+HarnessRecord::instance()->where('id', '=', $srow->id)->update('p2flux_records', ['state' => 'stopped']);
+$cv = harness_gateway($both)->buildProcess(['client_id' => 7], 10.0, [['id' => 202, 'amount' => 10.0]], ['description' => 'Invoice #202', 'recur' => $recur]);
+check('once it is stopped: offered again', count(array_filter(array_column($cv['buttons'], 'subscribe'))) === 2);
+// Two at once (a page opened before the first signup, $cv above): never stopped here, but logged.
+HarnessRecord::instance()->where('id', '=', $srow->id)->update('p2flux_records', ['state' => 'active']);
+outcome(fn () => harness_gateway($both)->validate(query($cv['buttons'][2]['url']), []));
+$second = newest('subscribe');
+$secondSub = hexof('second-sub', 32);
+$GLOBALS['api']['subscribers'][$second->link_id][$secondSub] = ['subscription_id' => $secondSub, 'payer' => PAYER, 'state' => 'active', 'last_period' => 0,
+    'tag' => '0x' . $second->id, 'last_tx' => substr(hexof('second-0', 32), 2), 'paid_count' => 1];
+$g = harness_gateway($both);
+$res = invoke($g, 'confirmHook', row($second->id), json_encode(['id' => '0xsec', 'type' => 'subscription.charged', 'data' => ['network' => 'tron', 'link_id' => $second->link_id, 'subscription_id' => $secondSub, 'period_index' => 0]]));
+check('a second automatic payment for the same service: recorded (the client paid), not stopped', is_array($res) && api_calls('/tron/v1/links/stop') === []);
+check('...and logged for the admin with both subscriptions', (bool) array_filter($g->logs, static fn ($l) => $l[1] === false && str_contains((string) $l[2], 'two automatic payments')
+    && str_contains((string) $l[2], $owner) && str_contains((string) $l[2], $secondSub)));
+
+echo "re-signing a held Tron subscription\n";
+api_reset();
+$rv = harness_gateway($both)->buildProcess(['client_id' => 7], 10.0, [['id' => 203, 'amount' => 10.0]], ['description' => 'Invoice #203', 'recur' => $recur]);
+outcome(fn () => harness_gateway($both)->validate(query($rv['buttons'][2]['url']), []));
+$hrow = newest('subscribe');
+$first = hexof('held-first', 32);
+$sub0 = static fn (string $id, array $extra = []) => $GLOBALS['api']['subscribers'][$hrow->link_id][$id] = $extra + ['subscription_id' => $id, 'payer' => PAYER, 'state' => 'active',
+    'last_period' => 0, 'tag' => '0x' . $hrow->id, 'last_tx' => substr(hexof("h-$id", 32), 2), 'paid_count' => 1];
+$charged = static fn (string $id, int $p = 0) => json_encode(['id' => "0xh$id$p", 'type' => 'subscription.charged', 'data' => ['network' => 'tron', 'link_id' => $hrow->link_id, 'subscription_id' => $id, 'period_index' => $p]]);
+$sub0($first);
+check('the first subscription pays the signup invoice', is_array($x = invoke(harness_gateway($both), 'confirmHook', row($hrow->id), $charged($first))) && ($x['invoices'][0]['id'] ?? '') === '203');
+// Held for the network fee; the client signs the same link again: core ends the first as REPLACED.
+$sub0($first, ['state' => 'ended', 'last_code' => 'REPLACED']);
+$again = hexof('held-again', 32);
+$sub0($again);
+$g = harness_gateway($both);
+$x = invoke($g, 'confirmHook', row($hrow->id), $charged($again));
+check('the re-signed subscription is the replacement: its first charge is recorded, as credit (not the signup invoice again)', is_array($x) && $x['invoices'] === null
+    && $x['reference_id'] === 'tron:' . $again . ':0' && $x['transaction_id'] === substr(hexof("h-$again", 32), 2));
+check('...the record now follows it; nothing was stopped (core ended the old one)', row($hrow->id)->subscription_id === $again && api_calls('/tron/v1/links/stop') === []
+    && logged($g, '"replaced":"' . $first . '"'));
+$sub0($again, ['last_period' => 1, 'last_tx' => substr(hexof('h-again-1', 32), 2), 'paid_count' => 2]);
+check('...its renewals are recorded as usual', is_array($x = invoke(harness_gateway($both), 'confirmHook', row($hrow->id), $charged($again, 1))) && $x['reference_id'] === 'tron:' . $again . ':1');
+check('the old one\'s own later event never takes the record back', invoke(harness_gateway($both), 'confirmHook', row($hrow->id), $charged($first)) === null && row($hrow->id)->subscription_id === $again);
+// The same wallet signing again while the current one still collects: the current one is stopped, never two.
+$third = hexof('held-third', 32);
+$sub0($third);
+api_reset();
+$sub0($again, ['last_period' => 1]);
+$sub0($third);
+$x = invoke(harness_gateway($both), 'confirmHook', row($hrow->id), $charged($third));
+check('same payer, old one still collecting: replaced, and the old one stopped', is_array($x) && in_array($again, array_column(api_calls('/tron/v1/links/stop'), 'subscription_id'), true)
+    && row($hrow->id)->subscription_id === $third);
+$fourth = hexof('held-fourth', 32);
+$sub0($fourth, ['payer' => 'TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj']);
+check('another wallet with the tag is still a stranger: stopped, not recorded', invoke(harness_gateway($both), 'confirmHook', row($hrow->id), $charged($fourth)) === null
+    && in_array($fourth, array_column(api_calls('/tron/v1/links/stop'), 'subscription_id'), true) && row($hrow->id)->subscription_id === $third);
+putenv('HARNESS_MODELS={"Invoices":{"201":{"id_code":"INV-201","line_items":[{"service_id":77}]}},"Services":{"77":{"status":"active"}}}');
+
+echo "texts and limits\n";
+check('periods over 366 days (both APIs refuse them) offer no automatic payment', P2fluxBridge::periodSeconds(2, 'year') === null && P2fluxBridge::periodSeconds(366, 'day') === 31622400
+    && !P2fluxBridge::canSubscribe(true, 10.0, ['amount' => 10.0, 'term' => 2, 'period' => 'year']));
+check('Tron only with a wallet that no longer validates: the coin-neutral "not available"', harness_gateway(['tron_recipient' => 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU8'] + $tronOnly)
+    ->buildProcess(['client_id' => 7], 10.0, [['id' => 201, 'amount' => 10.0]], [])['unavailable'] === 'P2flux.unavailable');
+$lang = [];
+include __DIR__ . '/../p2flux/language/en_us/p2flux.php';
+check('the gateway name is true for every configuration (no coin)', $lang['P2flux.name'] === 'P2Flux');
+check('"not available" names no coin', !preg_match('/USDC|USDT/', $lang['P2flux.unavailable']));
+check('the settings text no longer promises a refund Blesta records without P2Flux confirming it', str_contains($lang['P2flux.refunds'], 'once P2Flux confirms'));
 
 echo "uninstall\n";
 api_reset();

@@ -155,6 +155,12 @@ final class P2fluxBridge
         return $env === 'test' ? 'https://api-test.p2flux.com' : 'https://api.p2flux.com';
     }
 
+    /** The Base chain of an environment (Base, or Base Sepolia for test): what a Base merchant-token message names. */
+    public static function baseChain(string $env): int
+    {
+        return $env === 'test' ? 84532 : 8453;
+    }
+
     public static function validWallet($address): bool
     {
         return is_string($address) && preg_match('/^0x[0-9a-fA-F]{40}$/', $address) === 1

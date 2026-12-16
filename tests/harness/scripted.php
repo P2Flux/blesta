@@ -90,7 +90,11 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload, array $
             // The Base API's search (recoverAny: a both-networks payment's Tron side too).
             return is_array($api['verdict']) ? [200, ['found' => true] + $api['verdict']] : [404, ['error' => 'PAYMENT_NOT_FOUND', 'found' => false]];
         case '/v1/merchant-token':
-            return ($payload['wallet'] ?? '') === TRON_WALLET && preg_match('/^0x[0-9a-f]{130}$/', (string) ($payload['signature'] ?? '')) === 1
+            // The Tron API: the store's Tron wallet; the Base API: the store's Base wallet (tests/tron.php $base).
+            if (isset($api['merchant_token_answer'])) {
+                return $api['merchant_token_answer'];
+            }
+            return ($payload['wallet'] ?? '') === ($tron ? TRON_WALLET : '0x' . str_repeat('ab', 20)) && preg_match('/^0x[0-9a-f]{130}$/', (string) ($payload['signature'] ?? '')) === 1
                 ? [200, ['merchant_token' => MERCHANT_TOKEN, 'expires_at' => time() + 30 * 86400]]
                 : [401, ['error' => 'INVALID_SIGNATURE']];
         case '/v1/links':

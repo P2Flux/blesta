@@ -442,10 +442,11 @@ class P2flux extends NonmerchantGateway
 
     /**
      * The refund page, opened from a signed link: for a payment recorded as USDT on Tron (`rf`, from Refund in Blesta,
-     * an hour), or for one duplicate payment (`dp`, from the gateway log entry that reported it, 90 days). The page
+     * an hour), or for one duplicate payment (`dp`, from the gateway log entry that reported it, 7 days). The page
      * itself (GET) and three calls from it (POST, the token in the body, same origin):
-     *   sign     the merchant-token message for the Tron wallet the USDT went to (TronLink signs it in the admin's
-     *            browser: it moves nothing). A duplicate paid in USDC on Base needs no signature;
+     *   sign     the merchant-token message for the wallet the money went to (TronLink, or a Base wallet with
+     *            personal_sign, signs it in the admin's browser: it moves nothing). Every refund needs it, so a leaked
+     *            link alone prepares nothing;
      *   prepare  the payment is reserved first (`rf:<unix>`, atomic), then (USDT) the signature -> a merchant token, used
      *            for this one prepare call and never kept -> P2Flux's refund page for the full amount. While a prepared
      *            refund may still be sent (20 minutes) no second one is prepared; P2Flux's own open refund
@@ -469,7 +470,7 @@ class P2flux extends NonmerchantGateway
             foreach (['token' => (string) $get['t'], 'amount' => $record->amount, 'tx' => $record->tx_hash, 'wallet' => $wallet,
                 'refunded' => self::refundStage($record) === 'refunded', 'action' => $this->browserUrl(['a' => 'refund']),
                 'origin' => P2fluxBridge::checkoutOrigin($env), 'test_mode' => $env === 'test',
-                'duplicate' => $subject['dup'], 'coin' => $tron ? 'USDT' : 'USDC', 'signed' => $tron] as $k => $v) {
+                'duplicate' => $subject['dup'], 'coin' => $tron ? 'USDT' : 'USDC', 'network' => $tron ? 'tron' : 'base'] as $k => $v) {
                 $this->view->set($k, $v);
             }
 
@@ -482,16 +483,17 @@ class P2flux extends NonmerchantGateway
             || ($origin !== '' && $origin !== ($own['scheme'] ?? '') . '://' . ($own['host'] ?? '') . (isset($own['port']) ? ':' . $own['port'] : ''))) {
             return $this->json(['error' => 'forbidden']);
         }
-        if ($tron && !P2fluxBridge::validTronWallet($wallet)) {
+        if ($tron ? !P2fluxBridge::validTronWallet($wallet) : !P2fluxBridge::validWallet($wallet)) {
             return $this->json(['error' => 'no_wallet']);
         }
         $claim = null;
         try {
-            if ($do === 'sign' && $tron) {
+            if ($do === 'sign') {
                 $issued = time();
 
-                return $this->json(['wallet' => $wallet, 'issued_at' => $issued,
-                    'message' => P2FluxClient::tronMerchantTokenMessage(P2fluxBridge::tronChain($env), $wallet, $issued, P2fluxBridge::apiUrl($env))]);
+                return $this->json(['wallet' => $wallet, 'issued_at' => $issued, 'message' => $tron
+                    ? P2FluxClient::tronMerchantTokenMessage(P2fluxBridge::tronChain($env), $wallet, $issued, P2fluxBridge::apiUrl($env))
+                    : P2FluxClient::merchantTokenMessage(P2fluxBridge::baseChain($env), $wallet, $issued, P2fluxBridge::apiUrl($env))]);
             }
             if ($do === 'prepare') {
                 if (self::refundStage($record) === 'refunded') {
@@ -499,7 +501,8 @@ class P2flux extends NonmerchantGateway
                 }
                 $signature = (string) ($post['signature'] ?? '');
                 $issued = (int) ($post['issued_at'] ?? 0);
-                if ($tron && (($post['wallet'] ?? '') !== $wallet || abs(time() - $issued) > 240 || preg_match('/^(0x)?[0-9a-fA-F]{130}$/D', $signature) !== 1)) {
+                // Tron addresses are case-sensitive, Base ones are not (the page sends them lowercase).
+                if ((string) ($post['wallet'] ?? '') !== $wallet || abs(time() - $issued) > 240 || preg_match('/^(0x)?[0-9a-fA-F]{130}$/D', $signature) !== 1) {
                     return $this->json(['error' => 'signature']);
                 }
                 // One open refund per payment (the SDK leaves this to us): reserved before any token is asked for.
@@ -511,18 +514,16 @@ class P2flux extends NonmerchantGateway
                 if ($this->Record->where('id', '=', $record->id)->where('state', '=', (string) $record->state)->update(self::TABLE, ['state' => $claim])->rowCount() === 0) {
                     return $this->refundOpen(time());
                 }
-                $options = [];
-                if ($tron) {
-                    $token = $this->client($env)->createMerchantToken(['wallet' => $wallet, 'signature' => $signature, 'issued_at' => $issued]);
-                    if (!is_string($token['merchant_token'] ?? null) || $token['merchant_token'] === '') {
-                        $this->release($record, $claim);
+                // P2Flux checks the signature: only the wallet the money went to gets a token.
+                $token = $this->client($env)->createMerchantToken(['wallet' => $wallet, 'signature' => $signature, 'issued_at' => $issued]);
+                if (!is_string($token['merchant_token'] ?? null) || $token['merchant_token'] === '') {
+                    $this->release($record, $claim);
 
-                        return $this->json(['error' => 'signature']);
-                    }
-                    // For this one call: never stored, never logged.
-                    $options = ['merchantToken' => $token['merchant_token']];
-                    unset($token);
+                    return $this->json(['error' => 'signature']);
                 }
+                // For this one call: never stored, never logged.
+                $options = ['merchantToken' => $token['merchant_token']];
+                unset($token);
                 $prepared = $this->client($env, $options)->prepareRefund($original, $units);
                 unset($options);
 
@@ -545,6 +546,11 @@ class P2flux extends NonmerchantGateway
             if ($open !== null) {
                 // P2Flux holds another open refund of this payment: shown, never prepared around, never retried.
                 return $this->json(['status' => 'open', 'message' => $this->inProgress($open, $tron ? 'USDT' : 'USDC')]);
+            }
+
+            if ($e->status === 'INVALID_REQUEST' && isset($original['refund_reference'])) {
+                // A P2Flux API from before refund references: retrying never helps; refund by hand, as before.
+                return $this->json(['error' => 'by_hand', 'code' => $e->status]);
             }
 
             return $this->json(['error' => ($e->raw['reason'] ?? '') === 'MERCHANT_TOKEN_REQUIRED' || $e->status === 'EXCHANGE_NOT_SELLER' ? 'signature' : 'api', 'code' => $e->status]);
@@ -916,14 +922,15 @@ class P2flux extends NonmerchantGateway
     /** One received transaction's refund reference, as P2Flux names it: `base:0x<64 hex>` or `tron:<64 hex>`. */
     private const REFUND_REFERENCE = '/^(base:0x|tron:)[0-9a-f]{64}$/D';
 
-    /** How long the refund link in a duplicate's log entry works (a leaked link moves nothing: see refundPage). */
-    private const DUPLICATE_LINK_DAYS = 90;
+    /** How long the refund link in a duplicate's log entry works. A leaked link moves nothing (the wallet that received
+     * the payment signs before anything is prepared, and P2Flux fixes where the refund goes); kept short all the same. */
+    private const DUPLICATE_LINK_DAYS = 7;
 
     /**
      * The other payments of a both-networks payment that P2Flux lists beside its one payment (`duplicates`: the
      * client paid twice, once per network, or twice on one): money to refund, never a sale. Each is kept once, on its
      * own refund reference, as a `dup` record (`link_id` = the paid record, `tx_hash` = its transaction: 0x on Base,
-     * bare on Tron, `amount` = what arrived, `state` due / rf:<unix> / refunded, or manual without a refund reference)
+     * bare on Tron, `amount` = what arrived, `state` due / rf:<unix> / refunded, or manual without a refund reference or a known amount)
      * and reported once in the gateway log as "Duplicate payment received - refund due", with its refund page. The
      * invoice, its transaction and Blesta's totals never change. $answer: the API's verify/recover answer (its own
      * payment is never its duplicate), or ['duplicates' => [one]] from a payment.duplicate event.
@@ -938,9 +945,11 @@ class P2flux extends NonmerchantGateway
             $bare = is_array($duplicate) ? P2fluxBridge::tronTx($duplicate['tx_id'] ?? $duplicate['tx_hash'] ?? '') : null;
             $units = $bare === null ? null : (is_string($duplicate['amount_units'] ?? null) && ctype_digit($duplicate['amount_units'])
                 ? (int) $duplicate['amount_units'] : P2fluxBridge::units((string) ($duplicate['amount'] ?? '')));
-            if ($bare === null || !$units || in_array($bare, $own, true)) {
+            if ($bare === null || in_array($bare, $own, true)) {
                 continue;
             }
+            // An amount P2Flux did not say: still a refund due, kept for a person (no refund page without an amount).
+            $units = $units ?: 0;
             $reference = strtolower((string) ($duplicate['refund_reference'] ?? ''));
             $reference = preg_match(self::REFUND_REFERENCE, $reference) === 1 && str_ends_with($reference, $bare) ? $reference : '';
             $network = $reference !== '' ? strstr($reference, ':', true) : (($duplicate['network'] ?? '') === 'tron' ? 'tron' : 'base');
@@ -955,12 +964,12 @@ class P2flux extends NonmerchantGateway
                     'id' => $id, 'company_id' => (int) $record->company_id, 'kind' => 'dup', 'token_hash' => hash('sha256', 'dup|' . $key),
                     'client_id' => (int) $record->client_id, 'invoices' => $record->invoices, 'amount' => $amount, 'env' => $record->env,
                     'intent' => $record->intent, 'link_id' => $record->id, 'tx_hash' => $network === 'tron' ? $bare : '0x' . $bare,
-                    'state' => $reference !== '' ? 'due' : 'manual', 'created' => time(), 'expires' => 0,
+                    'state' => $reference !== '' && $units > 0 ? 'due' : 'manual', 'created' => time(), 'expires' => 0,
                 ]);
             } catch (PDOException $e) {
                 continue; // a parallel request reported it (the primary key is the reference)
             }
-            $page = $reference === '' ? null : $this->browserUrl(['a' => 'refund', 't' => P2fluxBridge::sign($this->key(), [
+            $page = $reference === '' || $units < 1 ? null : $this->browserUrl(['a' => 'refund', 't' => P2fluxBridge::sign($this->key(), [
                 'dp' => $id, 'co' => (int) $record->company_id, 'x' => time() + self::DUPLICATE_LINK_DAYS * 86400,
             ])]);
             $this->log($this->requestUri(), json_encode(array_filter([
@@ -969,12 +978,14 @@ class P2flux extends NonmerchantGateway
                 'invoices' => json_decode((string) $record->invoices, true),
                 'network' => $network,
                 'tx' => $network === 'tron' ? $bare : '0x' . $bare,
-                'amount' => $amount . ' ' . ($network === 'tron' && empty($duplicate['coin_change']) ? 'USDT' : 'USDC'),
+                'amount' => $units > 0 ? $amount . ' ' . ($network === 'tron' && empty($duplicate['coin_change']) ? 'USDT' : 'USDC') : 'unknown',
                 'refund_reference' => $reference ?: null,
                 'refund_page' => $page,
                 'action' => $page !== null
                     ? 'the invoice is paid once by its first payment; never deliver for this one. Refund it from the refund page (link valid ' . self::DUPLICATE_LINK_DAYS . ' days) or from your wallet'
-                    : 'the invoice is paid once by its first payment; P2Flux has no refund reference for this one (a coin change): refund it by hand from your wallet',
+                    : ($units < 1
+                        ? 'refund due - amount unknown: the invoice is paid once by its first payment; look the transaction up on the explorer and refund it by hand from your wallet'
+                        : 'the invoice is paid once by its first payment; P2Flux has no refund reference for this one (a coin change): refund it by hand from your wallet'),
             ], static fn ($v) => $v !== null && $v !== '')), 'output', false);
         }
     }

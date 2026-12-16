@@ -1,12 +1,12 @@
 <?php
 // The admin's refund page for one USDT payment on Tron (opened from the link Refund in Blesta gives), or for one
-// duplicate payment (from its gateway log entry; USDT or USDC). For USDT, TronLink in this browser signs P2Flux's
-// merchant-token message (it moves nothing); P2Flux prepares the refund; P2Flux's refund page sends it from the same
+// duplicate payment (from its gateway log entry; USDT or USDC). The wallet the money went to signs P2Flux's
+// merchant-token message in this browser (TronLink, or a Base wallet; it moves nothing); P2Flux prepares the refund; P2Flux's refund page sends it from the same
 // wallet. A payment is marked refunded in Blesta only after P2Flux confirms the refund; a duplicate is marked on its own
 // record only (it was never a Blesta payment). A refund sent by hand from that wallet can be pasted instead.
 $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
 $dup = !empty($duplicate);
-$signed = !isset($signed) || !empty($signed);
+$base = ($network ?? 'tron') === 'base';
 $title = $dup ? 'P2flux.refund.dup_title' : 'P2flux.refund.title';
 ?><!doctype html>
 <html lang="en">
@@ -33,11 +33,11 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
 <div class="box">
     <div><?php echo $this->Html->safe($dup ? $this->_('P2flux.refund.dup_amount', true, $amount, $coin ?? 'USDT') : $this->_('P2flux.refund.amount', true, $amount)); ?></div>
     <div class="muted"><?php $this->_('P2flux.refund.payment'); ?> <span class="mono"><?php echo $this->Html->safe($tx); ?></span></div>
-    <div class="muted"><?php $this->_($signed ? 'P2flux.refund.wallet' : 'P2flux.refund.wallet_base'); ?> <span class="mono"><?php echo $this->Html->safe($wallet); ?></span></div>
+    <div class="muted"><?php $this->_($base ? 'P2flux.refund.wallet_base' : 'P2flux.refund.wallet'); ?> <span class="mono"><?php echo $this->Html->safe($wallet); ?></span></div>
 </div>
 <div id="p2flux-refund"<?php if (!empty($refunded)) { ?> hidden<?php } ?>>
-    <p><?php $this->_($signed ? 'P2flux.refund.steps' : 'P2flux.refund.steps_base'); ?></p>
-    <button type="button" id="p2flux-sign"><?php $this->_($signed ? 'P2flux.refund.sign' : 'P2flux.refund.prepare'); ?></button>
+    <p><?php $this->_($base ? 'P2flux.refund.steps_base' : 'P2flux.refund.steps'); ?></p>
+    <button type="button" id="p2flux-sign"><?php $this->_($base ? 'P2flux.refund.sign_base' : 'P2flux.refund.sign'); ?></button>
     <a href="#" id="p2flux-open" class="button" hidden><?php $this->_('P2flux.refund.open'); ?></a>
     <div class="box">
         <label for="p2flux-tx" class="muted"><?php $this->_('P2flux.refund.paste'); ?></label>
@@ -51,11 +51,12 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
     var action = <?php echo json_encode($action, $js); ?>;
     var token = <?php echo json_encode($token, $js); ?>;
     var origin = <?php echo json_encode($origin, $js); ?>;
-    // USDT: TronLink signs first. A USDC duplicate: P2Flux prepares it at once.
-    var signed = <?php echo json_encode($signed); ?>;
+    // The wallet the money went to signs first: TronLink for USDT, a Base wallet (personal_sign) for USDC.
+    var base = <?php echo json_encode($base); ?>;
     var text = {
-        tronlink: <?php echo json_encode($this->_('P2flux.refund.tronlink', true), $js); ?>,
-        wrongWallet: <?php echo json_encode($this->_('P2flux.refund.wrong_wallet', true), $js); ?>,
+        tronlink: <?php echo json_encode($this->_($base ? 'P2flux.refund.no_base_wallet' : 'P2flux.refund.tronlink', true), $js); ?>,
+        wrongWallet: <?php echo json_encode($this->_($base ? 'P2flux.refund.wrong_wallet_base' : 'P2flux.refund.wrong_wallet', true), $js); ?>,
+        byHand: <?php echo json_encode($this->_('P2flux.refund.by_hand', true), $js); ?>,
         notSigned: <?php echo json_encode($this->_('P2flux.refund.not_signed', true), $js); ?>,
         preparing: <?php echo json_encode($this->_('P2flux.refund.preparing', true), $js); ?>,
         ready: <?php echo json_encode($this->_('P2flux.refund.ready', true), $js); ?>,
@@ -78,7 +79,7 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
     function say(t, kind) { status.textContent = t; status.className = 'status' + (kind ? ' ' + kind : ''); }
     function fail(answer) {
         var e = answer && answer.error;
-        return e === 'signature' ? text.signature : e === 'expired' ? text.expired : text.failed + (answer && answer.code ? ' (' + answer.code + ')' : '');
+        return e === 'signature' ? text.signature : e === 'expired' ? text.expired : e === 'by_hand' ? text.byHand : text.failed + (answer && answer.code ? ' (' + answer.code + ')' : '');
     }
     // A POST with the page's token in the body. Not JSON (Blesta answered after recording): null, asked again.
     function post(fields) {
@@ -141,12 +142,31 @@ input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margi
         say(e && e.message ? e.message : text.failed, 'bad');
     }
 
-    sign.addEventListener('click', function () {
-        if (!signed) {
-            sign.disabled = true;
+    // personal_sign takes the message as hex of its UTF-8 bytes.
+    function hex(message) {
+        return '0x' + Array.prototype.map.call(new TextEncoder().encode(message), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    }
+    function signBase() {
+        var eth = window.ethereum;
+        if (!eth || !eth.request) return say(text.tronlink, 'bad');
+        sign.disabled = true;
+        var request;
+        post({ do: 'sign' }).then(function (answer) {
+            if (!answer || !answer.message) throw new Error(fail(answer));
+            request = answer;
+            return eth.request({ method: 'eth_requestAccounts' });
+        }).then(function (accounts) {
+            var address = accounts && accounts[0] ? String(accounts[0]).toLowerCase() : '';
+            if (address !== request.wallet) throw new Error(text.wrongWallet);
+            return eth.request({ method: 'personal_sign', params: [hex(request.message), address] }).catch(function () { throw new Error(text.notSigned); });
+        }).then(function (signature) {
             say(text.preparing);
-            return post({ do: 'prepare' }).then(prepared).catch(failed);
-        }
+            return post({ do: 'prepare', wallet: request.wallet, issued_at: String(request.issued_at), signature: String(signature) });
+        }).then(prepared).catch(failed);
+    }
+
+    sign.addEventListener('click', function () {
+        if (base) return signBase();
         var link = window.tronLink;
         if (!link && !window.tronWeb) return say(text.tronlink, 'bad');
         sign.disabled = true;

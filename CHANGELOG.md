@@ -42,12 +42,14 @@
     every other payment it lists (`duplicates`, verify/recover answers and the opt-in `payment.duplicate`
     webhook, checked with the API) is kept once per refund reference as a `dup` record and reported in the
     gateway log ("Duplicate payment received - refund due", network, transaction, amount, refund reference,
-    a refund page link for 90 days). Never a Blesta transaction, never credited. An API that refuses the
+    a refund page link for 7 days). Never a Blesta transaction, never credited. An API that refuses the
     opt-in still gets the payment.
   - Refunds (A, F): the Tron side of a both-networks payment is refunded through the Base API by its refund
-    reference (TronLink signs as for Tron payments). Each duplicate has its own refund page (USDC: no
-    signature; USDT: TronLink), recorded on the duplicate only. `REFUND_IN_PROGRESS` shows P2Flux's open
-    refund and prepares nothing.
+    reference (TronLink signs as for Tron payments). Each duplicate has its own refund page (USDC: the Base
+    wallet signs the merchant-token message, personal_sign; USDT: TronLink), recorded on the duplicate only.
+    `REFUND_IN_PROGRESS` shows P2Flux's open refund and prepares nothing. An API without refund references
+    answers "refund it by hand". A duplicate with an amount P2Flux did not say is logged "refund due - amount
+    unknown" and kept for a refund by hand (review 45 L6-L8).
   - The Tron payment window (G): a window P2Flux extended after a part payment moves the payment's wait;
     `not_started` invents none; never shortened.
   - Not here: H/D (one subscription per direct setup, by-setup, redeliver) are for direct setups; this

@@ -146,11 +146,14 @@ it, until when) and prepares nothing. Part of a payment and Tron subscription ch
 invoice once, with the first payment P2Flux confirms. Every other one is money to refund, never a sale: it
 is kept apart from Blesta's transactions and reported once in the gateway log as a failed entry "Duplicate
 payment received - refund due", with its network, transaction, amount and refund reference, and a link to
-its own refund page (valid 90 days). P2Flux tells the gateway by webhook (`payment.duplicate`, opted in on
-every both-networks payment); recoveries and verifications report them too. On its page a USDC duplicate
-is prepared at once (P2Flux's refund page sends it from your Base wallet) and a USDT one after TronLink
-signs; once P2Flux confirms the refund it is marked on the duplicate and in the log, and nothing changes
-in Blesta. A duplicate P2Flux has no refund reference for (a coin change) is refunded by hand.
+its own refund page (valid 7 days). P2Flux tells the gateway by webhook (`payment.duplicate`, opted in on
+every both-networks payment); recoveries and verifications report them too. On its page the wallet that
+received the duplicate signs P2Flux's merchant-token message first (a Base wallet such as MetaMask for USDC,
+TronLink for USDT; it moves nothing), so the link alone prepares nothing; P2Flux's refund page then sends it
+from that wallet. Once P2Flux confirms the refund it is marked on the duplicate and in the log, and nothing
+changes in Blesta. A duplicate P2Flux has no refund reference or amount for (a coin change, an amount it did
+not say) is logged "refund due" and refunded by hand. An older P2Flux API without refund references answers
+"refund it by hand".
 
 ## Development
 

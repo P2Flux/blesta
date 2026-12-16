@@ -1,6 +1,6 @@
 <?php
 // Gateway
-$lang['P2flux.name'] = 'P2Flux (USDC, USDT)';
+$lang['P2flux.name'] = 'P2Flux';
 $lang['P2flux.description'] = 'USDC on Base and USDT on Tron: payments and subscriptions, paid straight to your wallet. P2Flux never holds the money.';
 
 // Settings
@@ -23,7 +23,7 @@ $lang['P2flux.callback_base'] = 'Public callback base URL (optional)';
 $lang['P2flux.callback_base_note'] = 'Only if Blesta is behind a proxy or tunnel: the public https address that ends in /callback/gw. Leave empty otherwise.';
 $lang['P2flux.callback_url'] = 'Callback address (P2Flux sends confirmations here; it must be reachable over https)';
 $lang['P2flux.test_mode'] = 'Test mode: payments use Base Sepolia and Tron Nile and move no real money.';
-$lang['P2flux.refunds'] = 'Refunds are sent from your own wallet on the P2Flux refund page; Blesta cannot send them for you. For a USDT payment on Tron, Refund in Blesta prepares that page for you (Blesta still records no refund). Charges collected by a subscription are refunded by hand to an address the client gives you.';
+$lang['P2flux.refunds'] = 'Refunds are sent from your own wallet on the P2Flux refund page; Blesta cannot send them for you. USDT paid on Tron: Refund in Blesta gives a link to a refund page where your Tron wallet (TronLink) signs, then sends the full amount back; Blesta marks the payment refunded once P2Flux confirms the refund on chain. Charges collected by a subscription are refunded by hand to an address the client gives you.';
 
 $lang['P2flux.!error.recipient.valid'] = 'Enter the Base wallet address that receives USDC (0x followed by 40 characters).';
 $lang['P2flux.!error.tron_recipient.valid'] = 'Enter the Tron wallet address that receives USDT (T followed by 33 characters). Check it: this address fails the Tron checksum.';
@@ -32,13 +32,37 @@ $lang['P2flux.!error.environment.valid'] = 'Choose Mainnet or the test networks.
 $lang['P2flux.!error.callback_base.valid'] = 'The callback base must be an https address ending in /callback/gw, or empty.';
 $lang['P2flux.!error.start.stale'] = 'This payment page is out of date. Close this window, reload the invoice and pay from there.';
 $lang['P2flux.paid_already'] = 'This invoice has already been paid with P2Flux. You can close this window.';
-$lang['P2flux.unavailable'] = 'USDC payment is not available for this invoice. Please choose another payment method or contact us.';
+$lang['P2flux.unavailable'] = 'P2Flux payment is not available for this invoice. Please choose another payment method or contact us.';
 $lang['P2flux.unavailable_tron_min'] = 'USDT on Tron takes payments from 1 USDT. Please choose another payment method for this invoice.';
-$lang['P2flux.!error.refund.tron_page'] = 'Blesta cannot send this refund: it is a USDT transfer from your own Tron wallet. Open %1$s now (it works for a short time), connect the Tron wallet that received the payment and send it there. Blesta has recorded no refund: mark it once the transfer is confirmed.';
+$lang['P2flux.!error.refund.tron_page'] = 'Nothing has been refunded yet. A USDT refund on Tron is sent from your own Tron wallet: open %1$s within an hour, in a browser with TronLink and the Tron wallet that received the payment. Blesta marks this payment refunded by itself once P2Flux confirms the refund.';
+$lang['P2flux.!error.refund.done'] = 'This payment has already been refunded with P2Flux.';
+$lang['P2flux.!error.refund.full_only'] = 'Only the full amount of this payment can be refunded here. For part of it, send the USDT from your Tron wallet and record the refund by hand. Nothing was sent or recorded.';
 $lang['P2flux.!error.refund.tron_manual'] = 'Blesta cannot send this refund: it is a USDT transfer from your own Tron wallet. Send it by hand to an address the client gives you. Blesta has recorded no refund.';
-$lang['P2flux.!error.refund.failed'] = 'P2Flux could not prepare this refund (%1$s). Nothing was sent or recorded.';
 $lang['P2flux.!error.start.config'] = 'This payment cannot be created. Please contact us.';
 $lang['P2flux.!error.start.unavailable'] = 'The payment service is unreachable right now. Please try again in a minute.';
+
+// Tron refund page (admin)
+$lang['P2flux.refund.title'] = 'Refund a USDT payment on Tron';
+$lang['P2flux.refund.amount'] = 'Refund: %1$s USDT, the full payment, back to the wallet that paid.';
+$lang['P2flux.refund.payment'] = 'Payment:';
+$lang['P2flux.refund.wallet'] = 'Sent from your Tron wallet:';
+$lang['P2flux.refund.steps'] = 'Use a browser with TronLink and this wallet. First sign a message (it moves nothing and approves nothing); P2Flux then prepares the refund, and its refund page sends the USDT from your wallet. TronLink pays the network fee in TRX.';
+$lang['P2flux.refund.sign'] = 'Sign with TronLink and prepare the refund';
+$lang['P2flux.refund.open'] = 'Open the refund page and send';
+$lang['P2flux.refund.paste'] = 'Already sent the refund from this wallet? Its transaction id:';
+$lang['P2flux.refund.check'] = 'Check and record';
+$lang['P2flux.refund.tronlink'] = 'TronLink was not found or is locked. Unlock it in this browser and try again.';
+$lang['P2flux.refund.wrong_wallet'] = 'TronLink is on another wallet. Switch it to the wallet shown above and try again.';
+$lang['P2flux.refund.not_signed'] = 'The message was not signed. Nothing was sent.';
+$lang['P2flux.refund.preparing'] = 'Preparing the refund with P2Flux…';
+$lang['P2flux.refund.ready'] = 'Ready. Open the refund page and send the refund from TronLink. Keep this page open: it records the refund once it is confirmed.';
+$lang['P2flux.refund.checking'] = 'Checking the refund with P2Flux…';
+$lang['P2flux.refund.confirming'] = 'The refund is being confirmed on Tron. Keep this page open; do not send it again.';
+$lang['P2flux.refund.recorded'] = 'Refund confirmed. The payment is marked refunded in Blesta.';
+$lang['P2flux.refund.mismatch'] = 'P2Flux could not match this transaction to a refund of this payment, so nothing was recorded. Check the transaction id; if the refund was only just sent, check again in a minute.';
+$lang['P2flux.refund.signature'] = 'P2Flux did not accept the signature. Nothing was sent. Sign again with the Tron wallet that received the payment.';
+$lang['P2flux.refund.expired'] = 'This refund link has expired or is not valid. Use Refund on the transaction in Blesta again.';
+$lang['P2flux.refund.failed'] = 'P2Flux could not do this right now. Nothing was sent; try again in a minute.';
 
 // Pay page
 $lang['P2flux.pay'] = 'Pay with USDC';
@@ -49,6 +73,7 @@ $lang['P2flux.subscribe_base'] = 'Pay automatically %1$s with USDC (Base)';
 $lang['P2flux.subscribe_tron'] = 'Pay automatically %1$s with USDT (Tron)';
 $lang['P2flux.tron_note'] = 'USDT on Tron: pay from TronLink or another Tron wallet. The payment window shows the network fee before you pay; it may need a little TRX. An automatic payment also covers each renewal\'s network fee in USDT, never more than the maximum you approve.';
 $lang['P2flux.tron_closed'] = 'If you paid, this page updates as soon as the payment is confirmed.';
+$lang['P2flux.subscribed'] = 'Automatic payment is already active for this service. You can still pay this invoice once.';
 $lang['P2flux.subscribe_note'] = 'You approve once in your wallet; each payment then goes to us automatically. You can stop it at any time from the payment page.';
 $lang['P2flux.waiting'] = 'Complete the payment in the P2Flux window…';
 $lang['P2flux.confirming'] = 'Your payment has been sent and is being confirmed. Do not pay again.';

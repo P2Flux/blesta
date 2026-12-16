@@ -10,6 +10,8 @@ final class P2fluxBridge
 
     /** Shortest period and smallest amount a P2Flux subscription link accepts. */
     public const MIN_PERIOD = 86400;
+    /** The longest period both APIs take (366 days). */
+    public const MAX_PERIOD = 31622400;
     public const MIN_SUBSCRIPTION_UNITS = 1000000;
 
     /**
@@ -57,7 +59,8 @@ final class P2fluxBridge
         }
         $seconds = $term * self::PERIOD_SECONDS[$period];
 
-        return $seconds >= self::MIN_PERIOD ? $seconds : null;
+        // Both APIs refuse a period above 366 days (PERIOD_OUT_OF_BOUNDS): no button that cannot work.
+        return $seconds >= self::MIN_PERIOD && $seconds <= self::MAX_PERIOD ? $seconds : null;
     }
 
     /** A decimal amount to integer micro-USDC, exactly (no floats): "10.5" -> 10500000. Null when not a plain amount. */
@@ -172,6 +175,12 @@ final class P2fluxBridge
 
     /** Chain ids inside P2Flux link tokens that belong to the Tron API (mainnet, Nile). */
     private const TRON_CHAINS = [728126428, 3448148188];
+
+    /** The Tron chain of an environment (Tron mainnet, or Nile for test): what a merchant-token message names. */
+    public static function tronChain(string $env): int
+    {
+        return $env === 'test' ? self::TRON_CHAINS[1] : self::TRON_CHAINS[0];
+    }
 
     private const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 

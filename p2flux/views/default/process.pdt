@@ -21,6 +21,9 @@ $js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
         <?php echo $this->Html->safe($p2flux_button['label']); ?>
     </a>
     <?php } ?>
+    <?php if (!empty($subscribed)) { ?>
+    <div class="small text-muted mt-1"><?php $this->_('P2flux.subscribed'); ?></div>
+    <?php } ?>
     <?php if ($p2flux_subscribe) { ?>
     <div class="small text-muted mt-1"><?php $this->_('P2flux.subscribe_note'); ?></div>
     <?php } ?>

@@ -1,0 +1,162 @@
+<?php
+// The admin's refund page for one USDT payment on Tron (opened from the link Refund in Blesta gives). TronLink in
+// this browser signs P2Flux's merchant-token message (it moves nothing); P2Flux prepares the refund; P2Flux's refund
+// page sends it from the same wallet. The transaction is marked refunded in Blesta only after the Tron API confirms
+// the refund. A refund sent by hand from that wallet can be pasted instead.
+$js = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+?><!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="referrer" content="no-referrer">
+<title><?php $this->_('P2flux.refund.title'); ?></title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 34em; margin: 2.5em auto; padding: 0 1em; color: #1d2330; }
+h1 { font-size: 1.3em; }
+.box { border: 1px solid #d5d9e0; border-radius: 6px; padding: .8em 1em; margin: 1em 0; }
+.mono { font-family: ui-monospace, monospace; word-break: break-all; font-size: .9em; }
+button, .button { font: inherit; padding: .45em 1em; border-radius: 4px; border: 1px solid #2b7a3d; background: #2f8a45; color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
+button[disabled] { opacity: .5; cursor: default; }
+input { font: inherit; width: 100%; box-sizing: border-box; padding: .4em; margin: .3em 0; }
+.status { margin-top: .8em; min-height: 1.5em; }
+.bad { color: #a12020; } .ok { color: #1f6b33; } .muted { color: #5b6473; font-size: .9em; }
+</style>
+</head>
+<body>
+<h1><?php $this->_('P2flux.refund.title'); ?></h1>
+<?php if (!empty($test_mode)) { ?><p class="muted"><?php $this->_('P2flux.test_notice'); ?></p><?php } ?>
+<div class="box">
+    <div><?php echo $this->Html->safe($this->_('P2flux.refund.amount', true, $amount)); ?></div>
+    <div class="muted"><?php $this->_('P2flux.refund.payment'); ?> <span class="mono"><?php echo $this->Html->safe($tx); ?></span></div>
+    <div class="muted"><?php $this->_('P2flux.refund.wallet'); ?> <span class="mono"><?php echo $this->Html->safe($wallet); ?></span></div>
+</div>
+<div id="p2flux-refund"<?php if (!empty($refunded)) { ?> hidden<?php } ?>>
+    <p><?php $this->_('P2flux.refund.steps'); ?></p>
+    <button type="button" id="p2flux-sign"><?php $this->_('P2flux.refund.sign'); ?></button>
+    <a href="#" id="p2flux-open" class="button" hidden><?php $this->_('P2flux.refund.open'); ?></a>
+    <div class="box">
+        <label for="p2flux-tx" class="muted"><?php $this->_('P2flux.refund.paste'); ?></label>
+        <input id="p2flux-tx" autocomplete="off" spellcheck="false">
+        <button type="button" id="p2flux-check"><?php $this->_('P2flux.refund.check'); ?></button>
+    </div>
+</div>
+<div id="p2flux-status" class="status<?php echo !empty($refunded) ? ' ok' : ''; ?>" aria-live="polite"><?php if (!empty($refunded)) { $this->_('P2flux.refund.recorded'); } ?></div>
+<script>
+(function () {
+    var action = <?php echo json_encode($action, $js); ?>;
+    var token = <?php echo json_encode($token, $js); ?>;
+    var origin = <?php echo json_encode($origin, $js); ?>;
+    var text = {
+        tronlink: <?php echo json_encode($this->_('P2flux.refund.tronlink', true), $js); ?>,
+        wrongWallet: <?php echo json_encode($this->_('P2flux.refund.wrong_wallet', true), $js); ?>,
+        notSigned: <?php echo json_encode($this->_('P2flux.refund.not_signed', true), $js); ?>,
+        preparing: <?php echo json_encode($this->_('P2flux.refund.preparing', true), $js); ?>,
+        ready: <?php echo json_encode($this->_('P2flux.refund.ready', true), $js); ?>,
+        checking: <?php echo json_encode($this->_('P2flux.refund.checking', true), $js); ?>,
+        confirming: <?php echo json_encode($this->_('P2flux.refund.confirming', true), $js); ?>,
+        recorded: <?php echo json_encode($this->_('P2flux.refund.recorded', true), $js); ?>,
+        mismatch: <?php echo json_encode($this->_('P2flux.refund.mismatch', true), $js); ?>,
+        signature: <?php echo json_encode($this->_('P2flux.refund.signature', true), $js); ?>,
+        expired: <?php echo json_encode($this->_('P2flux.refund.expired', true), $js); ?>,
+        failed: <?php echo json_encode($this->_('P2flux.refund.failed', true), $js); ?>
+    };
+    var status = document.getElementById('p2flux-status');
+    var sign = document.getElementById('p2flux-sign');
+    var open = document.getElementById('p2flux-open');
+    var check = document.getElementById('p2flux-check');
+    var popup = null;
+    var checking = false;
+
+    function say(t, kind) { status.textContent = t; status.className = 'status' + (kind ? ' ' + kind : ''); }
+    function fail(answer) {
+        var e = answer && answer.error;
+        return e === 'signature' ? text.signature : e === 'expired' ? text.expired : text.failed + (answer && answer.code ? ' (' + answer.code + ')' : '');
+    }
+    // A POST with the page's token in the body. Not JSON (Blesta answered after recording): null, asked again.
+    function post(fields) {
+        var body = new URLSearchParams(fields);
+        body.set('t', token);
+        return fetch(action, { method: 'POST', body: body, credentials: 'same-origin', cache: 'no-store' })
+            .then(function (r) { return r.text(); })
+            .then(function (s) { try { return JSON.parse(s); } catch (e) { return null; } });
+    }
+
+    // Until the Tron API says REFUNDED (recorded once by the gateway) or that it is not this payment's refund.
+    function verify(tx) {
+        if (checking) return;
+        checking = true;
+        document.getElementById('p2flux-tx').value = tx; // a wrong answer can be asked again from here
+        sign.disabled = true;
+        check.disabled = true;
+        say(text.checking);
+        var left = 60;
+        (function ask() {
+            post({ do: 'verify', tx: tx }).then(function (answer) {
+                if (answer && answer.status === 'refunded') {
+                    document.getElementById('p2flux-refund').hidden = true;
+                    return say(text.recorded, 'ok');
+                }
+                if (answer && (answer.status === 'mismatch' || answer.error)) {
+                    checking = false;
+                    check.disabled = false;
+                    return say(answer.status === 'mismatch' ? text.mismatch + (answer.code ? ' (' + answer.code + ')' : '') : fail(answer), 'bad');
+                }
+                say(text.confirming);
+                if (left-- > 0) setTimeout(ask, 5000);
+            }).catch(function () { if (left-- > 0) setTimeout(ask, 5000); });
+        })();
+    }
+
+    sign.addEventListener('click', function () {
+        var link = window.tronLink;
+        if (!link && !window.tronWeb) return say(text.tronlink, 'bad');
+        sign.disabled = true;
+        var request;
+        post({ do: 'sign' }).then(function (answer) {
+            if (!answer || !answer.message) throw new Error(fail(answer));
+            request = answer;
+            return link && link.request ? link.request({ method: 'tron_requestAccounts' }).catch(function () {}) : null;
+        }).then(function () {
+            var web = (link && link.tronWeb) || window.tronWeb;
+            var address = web && web.defaultAddress ? web.defaultAddress.base58 : '';
+            if (!address || !web.trx || !web.trx.signMessageV2) throw new Error(text.tronlink);
+            if (address !== request.wallet) throw new Error(text.wrongWallet);
+            return web.trx.signMessageV2(request.message).catch(function () { throw new Error(text.notSigned); });
+        }).then(function (signature) {
+            say(text.preparing);
+            signature = String(signature);
+            return post({ do: 'prepare', wallet: request.wallet, issued_at: String(request.issued_at), signature: signature.indexOf('0x') === 0 ? signature : '0x' + signature });
+        }).then(function (answer) {
+            if (answer && answer.status === 'refunded') { document.getElementById('p2flux-refund').hidden = true; return say(text.recorded, 'ok'); }
+            if (!answer || !answer.url || answer.url.indexOf(origin + '/#/refund/') !== 0) throw new Error(fail(answer));
+            open.href = answer.url;
+            open.hidden = false;
+            sign.hidden = true;
+            say(text.ready);
+        }).catch(function (e) {
+            sign.disabled = false;
+            say(e && e.message ? e.message : text.failed, 'bad');
+        });
+    });
+
+    // P2Flux's refund page, in a window of its own: it reports the refund transaction as soon as it is sent.
+    open.addEventListener('click', function (e) {
+        e.preventDefault();
+        if (popup && !popup.closed) { popup.focus(); return; }
+        popup = window.open(open.href, 'p2flux-refund', 'popup,width=480,height=760');
+    });
+    window.addEventListener('message', function (e) {
+        if (!popup || e.source !== popup || e.origin !== origin || !e.data) return;
+        if (e.data.type === 'p2flux.ready') { popup.postMessage({ type: 'p2flux.hello' }, origin); return; }
+        if ((e.data.type === 'p2flux.refund.sent' || e.data.type === 'p2flux.refund.confirmed') && /^(0x)?[0-9a-fA-F]{64}$/.test(e.data.tx_hash || '')) verify(e.data.tx_hash);
+    });
+
+    check.addEventListener('click', function () {
+        var tx = document.getElementById('p2flux-tx').value.trim();
+        if (/^(0x)?[0-9a-fA-F]{64}$/.test(tx)) verify(tx);
+    });
+})();
+</script>
+</body>
+</html>

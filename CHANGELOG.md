@@ -37,12 +37,28 @@
   checking; a refunded mark is handed to Blesta again if its transaction is not refunded yet; only `active`
   subscriptions hide the subscribe button; no recovery pass for a made-up state token or without its memo;
   both-networks payments are recovered through the Base API; a replaced subscription's own end is not stopped.
+- Backend items A-H (P2F-TRON-COMPLETE-001):
+  - Duplicate payments of a both-networks payment (B, E): the invoice is paid once by P2Flux's one payment;
+    every other payment it lists (`duplicates`, verify/recover answers and the opt-in `payment.duplicate`
+    webhook, checked with the API) is kept once per refund reference as a `dup` record and reported in the
+    gateway log ("Duplicate payment received - refund due", network, transaction, amount, refund reference,
+    a refund page link for 90 days). Never a Blesta transaction, never credited. An API that refuses the
+    opt-in still gets the payment.
+  - Refunds (A, F): the Tron side of a both-networks payment is refunded through the Base API by its refund
+    reference (TronLink signs as for Tron payments). Each duplicate has its own refund page (USDC: no
+    signature; USDT: TronLink), recorded on the duplicate only. `REFUND_IN_PROGRESS` shows P2Flux's open
+    refund and prepares nothing.
+  - The Tron payment window (G): a window P2Flux extended after a part payment moves the payment's wait;
+    `not_started` invents none; never shortened.
+  - Not here: H/D (one subscription per direct setup, by-setup, redeliver) are for direct setups; this
+    gateway uses subscription links, which already take one subscription per wallet and stop strangers.
+    Payment links for one-time payments (C) are not used.
 - Periods over 366 days offer no automatic payment (both APIs refuse them).
 - Gateway name `P2Flux` (1.1.0: `P2Flux (USDC)`); settings and pay-page texts name both coins; "not
   available" names no coin.
 - Upgrade: no database change; a Base-only install sends and records exactly what 1.1.0 did
   (`tests/upgrade.php`).
-- Vendored SDK: sdk-php feat/tron (UNRELEASED, dd6eacd); `dev/vendor-sdk.sh --unreleased`,
+- Vendored SDK: sdk-php feat/tron (UNRELEASED, 4842a31); `dev/vendor-sdk.sh --unreleased`,
   `dev/package.sh` refuses an unreleased copy. Re-vendor v0.17.0 before the release.
 
 ## 1.1.0 - 2026-11-04

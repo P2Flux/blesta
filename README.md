@@ -136,8 +136,21 @@ page sends the USDT from your wallet. The page uses the wallet the payment went 
 since. One refund is open at a time: while a prepared refund may still be sent (20 minutes) no second one is
 prepared, so it is never sent twice. Keep the gateway page open: once the Tron API confirms the refund,
 the transaction is marked refunded in Blesta, once. A refund already sent from that wallet can be pasted
-there by its transaction id; it is recorded only if P2Flux matches it to this payment. Part of a payment,
-the Tron side of a both-networks payment and Tron subscription charges are refunded by hand.
+there by its transaction id; it is recorded only if P2Flux matches it to this payment. The Tron side of a
+both-networks payment (paid in USDT) works the same way, through the Base API by its refund reference. If
+P2Flux already holds another open refund of the payment, the page shows it (amount, whether a page is sending
+it, until when) and prepares nothing. Part of a payment and Tron subscription charges are refunded by hand
+(the Tron API has no refund for subscription charges; Base has).
+
+**Duplicate payments.** A both-networks payment paid twice (once per network, or twice on one) pays the
+invoice once, with the first payment P2Flux confirms. Every other one is money to refund, never a sale: it
+is kept apart from Blesta's transactions and reported once in the gateway log as a failed entry "Duplicate
+payment received - refund due", with its network, transaction, amount and refund reference, and a link to
+its own refund page (valid 90 days). P2Flux tells the gateway by webhook (`payment.duplicate`, opted in on
+every both-networks payment); recoveries and verifications report them too. On its page a USDC duplicate
+is prepared at once (P2Flux's refund page sends it from your Base wallet) and a USDT one after TronLink
+signs; once P2Flux confirms the refund it is marked on the duplicate and in the log, and nothing changes
+in Blesta. A duplicate P2Flux has no refund reference for (a coin change) is refunded by hand.
 
 ## Development
 

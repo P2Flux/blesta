@@ -28,6 +28,12 @@ function token(string $prefix, array $payload): string
     return $prefix . '.k1.' . rtrim(strtr(base64_encode(json_encode($payload)), '+/', '-_'), '=') . '.mac';
 }
 
+/** A Tron address as P2Flux tokens carry it: 0x + the 20 bytes after 0x41. */
+function tron_hex(string $address): string
+{
+    return '0x' . bin2hex(substr((new ReflectionMethod('P2fluxBridge', 'base58Decode'))->invoke(null, $address), 1, 20));
+}
+
 function api_reset(): void
 {
     // `n` survives a reset: references and link ids stay unique within a run.
@@ -58,7 +64,11 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload, array $
             $n = ++$api['n'];
             $reference = hexof("ref$n", 32);
 
-            return [200, ['intent' => token($tron ? 'p2t2' : 'p2f1', ['reference' => $reference]), 'reference' => $reference, 'amount' => $payload['amount'],
+            // The payload as core signs it: a Tron intent names its recipient, a Base one its Tron wallet (`tr`) if any.
+            $own = ['reference' => $reference] + ($tron ? ['recipient' => tron_hex($payload['recipient'])] : [])
+                + (!$tron && isset($payload['tron_recipient']) ? ['tr' => tron_hex($payload['tron_recipient'])] : []);
+
+            return [200, ['intent' => token($tron ? 'p2t2' : 'p2f1', $own), 'reference' => $reference, 'amount' => $payload['amount'],
                 'expires_at' => time() + 3600, 'notify_url' => empty($api['no_watch']) ? ($payload['notify_url'] ?? null) : null, 'pay' => []] + ($tron ? ['network' => 'tron'] : [])];
         case '/v1/payments/verify':
             if (is_array($api['verdict'])) {
@@ -67,6 +77,9 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload, array $
 
             // The Tron API answers "not paid" with 200 and where the order stands; the Base API with a 404.
             return $tron ? [200, ['valid' => false, 'code' => 'PAYMENT_NOT_FOUND', 'status' => $api['order_status']]] : [404, ['error' => 'PAYMENT_NOT_FOUND']];
+        case '/v1/payments/recover':
+            // The Base API's search (recoverAny: a both-networks payment's Tron side too).
+            return is_array($api['verdict']) ? [200, ['found' => true] + $api['verdict']] : [404, ['error' => 'PAYMENT_NOT_FOUND', 'found' => false]];
         case '/v1/merchant-token':
             return ($payload['wallet'] ?? '') === TRON_WALLET && preg_match('/^0x[0-9a-f]{130}$/', (string) ($payload['signature'] ?? '')) === 1
                 ? [200, ['merchant_token' => MERCHANT_TOKEN, 'expires_at' => time() + 30 * 86400]]

@@ -188,6 +188,11 @@ final class HarnessModel
 
         return $all->{$this->name}->{$id} ?? null;
     }
+    /** Transactions: by the gateway's transaction id (HARNESS_MODELS {"Transactions": {"<tx>": {...}}}). */
+    public function getByTransactionId($transactionId, $clientId = null, $gatewayId = null)
+    {
+        return $this->get($transactionId);
+    }
 }
 
 final class HarnessView

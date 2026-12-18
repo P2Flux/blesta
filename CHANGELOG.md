@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0 - 2026-12-19
+
+- **One automatic-payment button for both coins.** With both networks on, recurring invoices show ONE
+  **Pay automatically every …** button instead of one per network. The client's wallet in P2Flux's checkout
+  decides: USDC on Base or USDT on Tron, at the same price, and renewals stay on that network. Each signup is
+  one P2Flux link for that client's service alone (`single`): the network is locked when the client signs, so a
+  service never gets two automatic payments. The network is read from P2Flux (the link's subscriber), never
+  assumed.
+- A P2Flux service with this feature switched off answers `DUAL_SUBSCRIPTIONS_OFF`: the button then makes a
+  USDC (Base) subscription, as in 1.2.0, and the gateway log says so.
+- Gateways with one network see no change. Vendored sdk-php 0.18.0.
+
 ## 1.2.0 - 2026-12-18
 
 - **USDT on Tron.** Settings: *Accept* USDC on Base (default; every earlier install), USDT on Tron, or both,

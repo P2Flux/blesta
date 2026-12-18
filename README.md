@@ -29,12 +29,12 @@ release next to this one to check it). To add Tron, open the gateway settings af
 
 | Setting | What it does |
 |---|---|
-| Accept | USDC on Base (the default, and every install before 1.2.0), USDT on Tron, or both (the client chooses). |
+| Accept | USDC on Base (the default, and every install before 1.2.0), USDT on Tron, or both (the client's wallet decides). |
 | Your wallet address | The Base wallet that receives every USDC payment. Not needed for USDT on Tron only. |
 | Your Tron wallet address | The Tron wallet (`T…`) that receives every USDT payment. Checked against the Tron checksum, so a typo is refused. Not needed for USDC on Base only. |
 | Network | Mainnet (real money) or the test networks (Base Sepolia, Tron Nile; no real money). Each payment keeps the network it was started on. |
 | Buyers can pay without ETH | USDC only: clients pay the network cost in USDC; a fixed 0.10 USDC per payment comes out of your amount. |
-| Offer automatic payment for recurring services | Shows "Pay automatically every …" on invoices of recurring services (one button per network you accept). |
+| Offer automatic payment for recurring services | Shows "Pay automatically every …" on invoices of recurring services (one button, also when you accept both networks). |
 | Public callback base URL | Behind a proxy or tunnel, or when the server answers more than one hostname: the public `https://…/callback/gw` address P2Flux sends its confirmations to. Otherwise the company's hostname is used. The client's own browser always uses the address Blesta is opened at. |
 
 ## How it works
@@ -85,8 +85,12 @@ transaction as Tronscan shows it (64 characters, no `0x`), and its reference id 
 payment looks exactly as before. Clients pay from TronLink or another Tron wallet; the checkout shows the
 network fee before they pay (they may need a little TRX).
 
-**Automatic payment on Tron.** With Tron on, recurring invoices also offer **Pay automatically every …
-with USDT (Tron)**. A subscription stays on the network the client approved it on: a Tron one is a Tron
+**Automatic payment on Tron.** With USDT on Tron only, recurring invoices offer **Pay automatically every …
+with USDT (Tron)**. With both networks there is ONE **Pay automatically every …** button: the client's wallet in
+P2Flux's checkout decides (an EVM wallet: USDC on Base; TronLink: USDT on Tron; both: Base by default, with
+TronLink in the wallet list). It is one P2Flux link for that client's service alone (`single`), so the service
+can never get two automatic payments. If the P2Flux service has this switched off, the button makes a USDC
+(Base) subscription as before, and the gateway log says so. A subscription stays on the network the client approved it on: a Tron one is a Tron
 P2Flux link, collected by P2Flux on Tron, and recorded exactly like a Base one (the first period pays the
 invoice, later ones become credit for the renewal invoice). Each Tron renewal also covers its own network
 fee in USDT, never more than the maximum the client approved. A renewal P2Flux cannot collect (the network

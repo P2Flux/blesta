@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 - RELEASE-DAY
+## 1.2.0 - 2026-12-18
 
 - **USDT on Tron.** Settings: *Accept* USDC on Base (default; every earlier install), USDT on Tron, or both,
   and a Tron wallet (base58check-validated, case kept). Tron only needs no Base wallet.

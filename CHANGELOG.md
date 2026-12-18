@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (1.2.0 planned)
+## 1.2.0 - RELEASE-DAY
 
 - **USDT on Tron.** Settings: *Accept* USDC on Base (default; every earlier install), USDT on Tron, or both,
   and a Tron wallet (base58check-validated, case kept). Tron only needs no Base wallet.
@@ -64,8 +64,7 @@
   available" names no coin.
 - Upgrade: no database change; a Base-only install sends and records exactly what 1.1.0 did
   (`tests/upgrade.php`).
-- Vendored SDK: sdk-php feat/tron (UNRELEASED, 4842a31); `dev/vendor-sdk.sh --unreleased`,
-  `dev/package.sh` refuses an unreleased copy. Re-vendor v0.17.0 before the release.
+- Vendored SDK: sdk-php v0.17.0 (commit 17281be; the v0.17.0 tag must point at that commit).
 
 ## 1.1.0 - 2026-11-04
 

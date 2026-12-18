@@ -258,14 +258,24 @@ class P2flux extends NonmerchantGateway
             $data['t'] = (int) $recur['term'];
             $data['u'] = (string) $recur['period'];
             $this->view->set('every', $every);
-            // A subscription stays on the network the client authorises it on: one button per network.
-            if ($base) {
+            /* Both networks (P2F-DUAL-SUB-001): ONE button. The client's wallet in P2Flux's checkout decides - USDC on Base or
+             * USDT on Tron - and the subscription stays on that network. One network: its own button, as before. */
+            if ($base && $tron) {
+                $dual = $data + $tronData + ['n' => 'both'];
+                $token = P2fluxBridge::sign($this->key(), $dual);
+                $url = $this->browserUrl(['a' => 'subscribe', 't' => $token]);
+                $this->view->set('subscribe_url', $url);
+                // Polled like a Tron one: a client who subscribes with TronLink is told by the server, not the checkout.
+                $buttons[] = ['url' => $url, 'label' => Language::_('P2flux.subscribe_both', true, $every),
+                    'state' => $this->browserUrl(['a' => 'state', 's' => 'subscribe', 't' => $token]), 'subscribe' => true,
+                    'offer' => hash('sha256', 'subscribe|' . P2fluxBridge::offer($dual))];
+            } elseif ($base) {
                 $url = $this->browserUrl(['a' => 'subscribe', 't' => P2fluxBridge::sign($this->key(), $data)]);
                 $this->view->set('subscribe_url', $url);
                 $buttons[] = ['url' => $url, 'label' => Language::_($tron ? 'P2flux.subscribe_base' : 'P2flux.subscribe', true, $every), 'state' => '', 'subscribe' => true,
                     'offer' => hash('sha256', 'subscribe|' . P2fluxBridge::offer($data))];
             }
-            if ($tron) {
+            if ($tron && !$base) {
                 $token = P2fluxBridge::sign($this->key(), $data + $tronData + ['n' => 'tron']);
                 $url = $this->browserUrl(['a' => 'subscribe', 't' => $token]);
                 $this->view->set('subscribe_tron_url', $url);
@@ -1021,7 +1031,9 @@ class P2flux extends NonmerchantGateway
             // A Tron offer: Tron still on, with the same wallet (exact case: base58).
             && (!isset($data['tr']) || (in_array('tron', $networks, true) && $data['tr'] === (string) $this->meta['tron_recipient']))
             && (($data['r'] ?? '') !== '' || isset($data['tr']))
-            && (($data['n'] ?? 'base') === 'base' || (($data['n'] ?? '') === 'tron' && isset($data['tr'])))
+            && (($data['n'] ?? 'base') === 'base' || (in_array($data['n'] ?? '', ['tron', 'both'], true) && isset($data['tr'])))
+            // A both-networks subscription offer needs both wallets still on.
+            && (($data['n'] ?? '') !== 'both' || ($data['r'] ?? '') !== '')
             && (int) ($data['x'] ?? 0) > time()
             && ($action === 'pay' || !empty($data['p']));
         if (!$data || !$current) {
@@ -1078,14 +1090,15 @@ class P2flux extends NonmerchantGateway
             if (!$record) {
                 $id = P2fluxBridge::newId();
                 // A Tron subscription is a Tron link (its own network; renewals collected by P2Flux on Tron).
-                $link = $client->createPaymentLink(array_filter([
+                $terms = array_filter([
                     'kind' => 'subscription',
                     'recipient' => ($data['n'] ?? '') === 'tron' ? $data['tr'] : $this->meta['recipient'],
                     'amount' => $data['a'],
                     'period' => (int) $data['p'],
                     'label' => P2fluxBridge::label($data['d']),
                     'notify_url' => $this->callbackUrl(['a' => 'hook', 'k' => $id]),
-                ], static fn ($v) => $v !== null));
+                ], static fn ($v) => $v !== null);
+                $link = ($data['n'] ?? '') === 'both' ? $this->dualLink($client, $terms, $data['tr']) : $client->createPaymentLink($terms);
                 $linkId = strtolower((string) ($link['id'] ?? ''));
                 if (preg_match('/^0x[0-9a-f]{32}$/', $linkId) !== 1 || empty($link['link']) || empty($link['manage'])) {
                     throw new UnexpectedValueException('malformed link answer');
@@ -1120,6 +1133,25 @@ class P2flux extends NonmerchantGateway
 
             return $this->page($e->status === 'RECIPIENT_SANCTIONED' || $e->action === 'INVALID_REQUEST'
                 ? 'P2flux.!error.start.config' : 'P2flux.!error.start.unavailable');
+        }
+    }
+
+    /**
+     * Both networks (P2F-DUAL-SUB-001): one Base link with the Tron wallet, for this record's client alone (`single`: one
+     * subscriber in total, the network and the wallet locked before the client signs - never two automatic payments). An
+     * API without dual subscriptions refuses it: then a Base link, as before (the client pays with USDC), and the log says so.
+     */
+    private function dualLink(P2FluxClient $client, array $terms, string $tronWallet): array
+    {
+        try {
+            return $client->createPaymentLink($terms + ['tron_recipient' => $tronWallet, 'single' => true]);
+        } catch (P2FluxException $e) {
+            if ($e->status !== 'INVALID_REQUEST' || !in_array($e->raw['reason'] ?? null, [null, 'DUAL_SUBSCRIPTIONS_OFF'], true)) {
+                throw $e;
+            }
+            $this->log($this->requestUri(), json_encode(['warning' => 'this P2Flux API has no subscriptions that take both coins: a USDC (Base) subscription link instead']), 'output', false);
+
+            return $client->createPaymentLink($terms);
         }
     }
 
@@ -1367,7 +1399,7 @@ class P2flux extends NonmerchantGateway
         $this->Record->where('id', '=', $record->id)->update(self::TABLE, [
             'subscription_id' => $subscription,
             'state' => substr((string) ($subscriber['state'] ?? ''), 0, 16),
-        ]);
+        ] + (P2fluxBridge::dualLink((string) $record->link) ? ['reference' => self::networkOf($subscriber)] : []));
         if ($overlap !== []) {
             $this->stop($client, $record, $subscription, true);
             $this->log($this->requestUri(), json_encode(['warning' => 'a second automatic payment for the same service was stopped; the existing one keeps collecting. Its first payment (if any) is recorded: refund it or keep it as credit',
@@ -1384,7 +1416,8 @@ class P2flux extends NonmerchantGateway
         if ($result['type'] !== 'subscription.charged') {
             return;
         }
-        $tron = P2fluxBridge::tronToken((string) $record->link);
+        // A both-networks link: the network its subscriber chose (P2F-DUAL-SUB-001).
+        $tron = P2fluxBridge::tronToken((string) $record->link) || self::networkOf($subscriber) === 'tron';
         // A Tron charge names its transaction without 0x.
         $tx = $tron ? (string) P2fluxBridge::tronTx($subscriber['last_tx'] ?? '') : strtolower((string) ($subscriber['last_tx'] ?? ''));
         $period = (int) ($subscriber['last_period'] ?? -1);
@@ -1430,7 +1463,7 @@ class P2flux extends NonmerchantGateway
     private function replaces(P2FluxClient $client, $record, array $subscriber): ?string
     {
         // Only a collecting one: the old one's own later events (ended, stopped) never take the record back.
-        if (strtolower((string) ($subscriber['tag'] ?? '')) !== '0x' . $record->id || !P2fluxBridge::tronToken((string) $record->link)
+        if (strtolower((string) ($subscriber['tag'] ?? '')) !== '0x' . $record->id || !(P2fluxBridge::tronToken((string) $record->link) || self::networkOf($subscriber) === 'tron')
             || ($subscriber['state'] ?? '') !== 'active') {
             return null;
         }
@@ -1452,6 +1485,12 @@ class P2flux extends NonmerchantGateway
         $this->log($this->requestUri(), json_encode(['replaced' => $old, 'by' => strtolower((string) $subscriber['subscription_id'])]), 'output', true);
 
         return $old;
+    }
+
+    /** The network a subscriber of a both-networks link subscribed on, as the link's status names it ('tron' or 'base'). */
+    private static function networkOf(array $subscriber): string
+    {
+        return ($subscriber['network'] ?? '') === 'tron' ? 'tron' : 'base';
     }
 
     /** Stop collecting one subscription of this record's link. Never blocks recording money already collected. */
@@ -1633,7 +1672,8 @@ class P2flux extends NonmerchantGateway
     /** What the pay page says about an active automatic payment: network, amount, period, since when. */
     private function subscriptionStatus($record, string $every): array
     {
-        $tron = P2fluxBridge::tronToken((string) $record->link);
+        // A both-networks link: the network its subscriber chose, kept when the subscription was bound (P2F-DUAL-SUB-001).
+        $tron = P2fluxBridge::tronToken((string) $record->link) || (P2fluxBridge::dualLink((string) $record->link) && $record->reference === 'tron');
 
         return ['coin' => $tron ? 'USDT' : 'USDC', 'network' => $tron ? 'Tron' : 'Base', 'amount' => (string) $record->amount,
             'every' => $every, 'state' => (string) $record->state, 'since' => gmdate('Y-m-d', (int) $record->created)];

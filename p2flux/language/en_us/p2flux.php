@@ -86,6 +86,7 @@ $lang['P2flux.pay_both'] = 'Pay with USDC or USDT';
 $lang['P2flux.subscribe'] = 'Pay automatically %1$s with USDC';
 $lang['P2flux.subscribe_base'] = 'Pay automatically %1$s with USDC (Base)';
 $lang['P2flux.subscribe_tron'] = 'Pay automatically %1$s with USDT (Tron)';
+$lang['P2flux.subscribe_both'] = 'Pay automatically %1$s with USDC or USDT';
 $lang['P2flux.tron_note'] = 'USDT on Tron: pay from TronLink or another Tron wallet. The payment window shows the network fee before you pay; it may need a little TRX. An automatic payment also covers each renewal\'s network fee in USDT, never more than the maximum you approve.';
 $lang['P2flux.tron_closed'] = 'If you paid, this page updates as soon as the payment is confirmed.';
 $lang['P2flux.subscription_status'] = 'Automatic payment active: %1$s %2$s on %3$s every %4$s, since %5$s.';

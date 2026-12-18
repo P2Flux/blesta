@@ -104,12 +104,17 @@ $GLOBALS['harness_api'] = static function (string $path, array $payload, array $
                 $GLOBALS['api']['on_link'] = null;
                 $act();
             }
+            // P2F-DUAL-SUB-001: a Base subscription link with the Tron wallet (`d`, `q`), or refused as by an API without it.
+            $dual = !$tron && isset($payload['tron_recipient']) && ($payload['kind'] ?? '') === 'subscription';
+            if ($dual && !empty($api['no_dual_subscriptions'])) {
+                return [400, ['error' => 'INVALID_REQUEST', 'reason' => 'DUAL_SUBSCRIPTIONS_OFF']];
+            }
             $n = ++$api['n'];
             $id = hexof("link$n", 16);
-            $terms = ['c' => $tron ? NILE : BASE_SEPOLIA, 'i' => $id];
+            $terms = ['c' => $tron ? NILE : BASE_SEPOLIA, 'i' => $id] + ($dual ? ['d' => tron_hex($payload['tron_recipient']), 'q' => !empty($payload['single']) ? 2 : 1] : []);
 
             return [200, ['link' => token('p2l1', $terms), 'manage' => token('p2lm1', $terms), 'id' => $id, 'kind' => 'subscription',
-                'expires_at' => time() + 86400 * 365] + ($tron ? ['network' => 'tron'] : [])];
+                'expires_at' => time() + 86400 * 365] + ($tron ? ['network' => 'tron'] : []) + ($dual ? ['dual' => true, 'single' => !empty($payload['single'])] : [])];
         case '/v1/links/status':
             $json = base64_decode(strtr(explode('.', $payload['manage'])[2], '-_', '+/'));
             $id = json_decode($json, true)['i'];

@@ -265,6 +265,17 @@ final class P2fluxBridge
         return intdiv($units, 1000000) . '.' . str_pad($fraction, 2, '0');
     }
 
+    /** A both-networks subscription link (P2F-DUAL-SUB-001): a Base link whose terms name the Tron wallet and `q`. */
+    public static function dualLink($token): bool
+    {
+        if (!is_string($token) || !str_starts_with($token, 'p2l1.') || self::tronToken($token)) {
+            return false;
+        }
+        $payload = self::payload($token);
+
+        return is_array($payload) && isset($payload['q'], $payload['d']);
+    }
+
     /** A Base payment that also takes USDT on Tron (its intent names a Tron wallet, `tr`). */
     public static function dualToken($token): bool
     {

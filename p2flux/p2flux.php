@@ -299,6 +299,8 @@ class P2flux extends NonmerchantGateway
         }
         $this->view->set('buttons', $buttons);
         $this->view->set('tron', $tron);
+        // The USDT on Tron note only where Tron is the only coin: with both, no coin is named before the wallet decides.
+        $this->view->set('tron_note', $tron && !$base);
         $this->view->set('origin', P2fluxBridge::checkoutOrigin($env));
         $this->view->set('return_url', (string) ($options['return_url'] ?? ''));
         $this->view->set('callback_url', $this->browserUrl(['a' => 'return']));

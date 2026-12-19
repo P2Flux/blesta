@@ -10,6 +10,8 @@
   assumed.
 - A P2Flux service with this feature switched off answers `DUAL_SUBSCRIPTIONS_OFF`: the button then makes a
   USDC (Base) subscription, as in 1.2.0, and the gateway log says so.
+- With both networks on, the pay buttons name no coin before the client's wallet decides (**Pay with your crypto
+  wallet**, **Pay automatically … with your crypto wallet**); the USDT on Tron note shows only on Tron-only gateways.
 - Gateways with one network see no change. Vendored sdk-php 0.18.0.
 
 ## 1.2.0 - 2026-12-18

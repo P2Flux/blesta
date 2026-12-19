@@ -64,7 +64,7 @@ Blesta, the next charge that still arrives is kept as credit and collection is s
 
 **USDT on Tron.** With **USDT on Tron** only, the button is **Pay with USDT (Tron)** and the payment
 goes straight to your Tron wallet (from 1 USDT; a smaller invoice shows that USDT is not available). With
-**both**, the client clicks **Pay with USDC or USDT** and picks the network in P2Flux's checkout (below
+**both**, the client clicks **Pay with your crypto wallet** and the wallet decides the network in P2Flux's checkout (below
 1 USD the payment is USDC only). It is one payment either way: whichever network pays first counts, and a
 second payment on the other network is never applied to the invoice again (the gateway log shows it when
 the client's browser reports it; refund it from the wallet that received it). The Tron checkout window

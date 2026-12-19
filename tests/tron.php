@@ -137,6 +137,9 @@ check('both below 1 USDT: a Base payment only', array_column($small['buttons'], 
 $bview = harness_gateway($both)->buildProcess(['client_id' => 7], 10.0, [['id' => 201, 'amount' => 10.0]], ['description' => 'Invoice #201', 'recur' => $recur]);
 $labels = array_column($bview['buttons'], 'label');
 check('both: one payment (USDC or USDT) and ONE subscription button (the wallet decides)', count($labels) === 2 && $labels[0] === 'P2flux.pay_both' && str_starts_with($labels[1], 'P2flux.subscribe_both'));
+require_once dirname(__DIR__) . '/p2flux/language/en_us/p2flux.php';
+check('...no coin named before the wallet decides: neutral labels, no Tron note (review 2 I1)', $bview['tron_note'] === false && $tview['tron_note'] === true && $view['tron_note'] === false
+    && !preg_match('/USDC|USDT/', $lang['P2flux.pay_both'] . $lang['P2flux.subscribe_both']));
 check('...both polled (a TronLink signup is told by the server); the offer names both wallets', array_map(static fn ($s) => $s !== '', array_column($bview['buttons'], 'state')) === [true, true]
     && token_data($bview['subscribe_url'])['n'] === 'both' && token_data($bview['subscribe_url'])['tr'] === TRON_WALLET && token_data($bview['subscribe_url'])['r'] === $base);
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 - 2026-12-19
+## 1.3.0 - 2026-12-20
 
 - **One automatic-payment button for both coins.** With both networks on, recurring invoices show ONE
   **Pay automatically every …** button instead of one per network. The client's wallet in P2Flux's checkout
